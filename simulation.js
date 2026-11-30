@@ -519,6 +519,24 @@ function initializeSimulation() {
     simulationRunStatus.style.color = palette.color;
   }
 
+  function formatTimingBreakdown(timings) {
+    if (!timings || typeof timings !== 'object') return '';
+    const planning = Number(timings.planning_seconds);
+    const blender = Number(timings.blender_seconds);
+    const upload = Number(timings.upload_seconds);
+    const total = Number(timings.total_seconds);
+    const values = [planning, blender, upload, total];
+    if (!values.some(Number.isFinite)) return '';
+    const part = (label, value) => Number.isFinite(value) ? `${label} ${value.toFixed(2)}s` : null;
+    const parts = [
+      part('plan', planning),
+      part('render', blender),
+      part('upload', upload),
+      part('total', total),
+    ].filter(Boolean);
+    return parts.length ? ` (${parts.join(' • ')})` : '';
+  }
+
   function fillSelectOptions(selectEl, values, placeholder) {
     selectEl.innerHTML = '';
     if (!values.length) {
@@ -887,6 +905,10 @@ function initializeSimulation() {
         simulationRequest, session, traceId);
       const payload = await readApiResponse(response, 'Simulation');
       check();
+      const timingText = formatTimingBreakdown(payload.timings);
+      if (timingText) {
+        console.info('[simulation] timing breakdown', { traceId, timings: payload.timings });
+      }
       setSimulationStatus('Render finished. Preparing video playback…', 'info');
       const videoUrl = payload.url || await resolveStoragePathUrl(payload.storage_path);
       check();
@@ -899,7 +921,7 @@ function initializeSimulation() {
         setSimulationStatus('The rendered video could not be played.', 'error');
       };
       const mode = repeat ? 'Repeating the same clip; this is not live streaming.' : 'Playing once.';
-      setSimulationStatus(`Starting memory: ${startMemory}. ${mode}`, 'success');
+      setSimulationStatus(`Starting memory: ${startMemory}. ${mode}${timingText}`, 'success');
       try { await simulationRunVideo.play(); }
       catch (error) {
         check();
@@ -1014,6 +1036,15 @@ function initializeSimulation() {
         }, session, traceId);
         const payload = await readApiResponse(renderResponse, 'Simulation');
         if (!isCurrentSession(session)) return;
+        const timingText = formatTimingBreakdown(payload.timings);
+        if (timingText) {
+          console.info('[simulation] buffered clip timing', {
+            traceId,
+            segment,
+            timings: payload.timings,
+          });
+          setSimulationStatus(`Clip ${segment} rendered${timingText}. Preparing playback…`, 'success');
+        }
         const videoUrl = payload.url || await resolveStoragePathUrl(payload.storage_path);
         if (!isCurrentSession(session)) return;
         simulationRunVideo.src = safeResultUrl(videoUrl);
