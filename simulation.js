@@ -879,17 +879,20 @@ function initializeSimulation() {
       const settings = config.simulation || {};
       const configuredStart = typeof settings.start_memory_filename === 'string' ? settings.start_memory_filename : '';
       const selectedStart = runSettings.memoryFilename || names[0];
-      const startMemory = names.includes(configuredStart) ? configuredStart : (names.includes(selectedStart) ? selectedStart : names[0]);
+      const startMemory = names.includes(selectedStart) ? selectedStart : (names.includes(configuredStart) ? configuredStart : names[0]);
       if (!startMemory || !names.includes(startMemory)) throw new Error('Unable to determine a valid starting memory.');
+      const startMemorySource = startMemory === selectedStart
+        ? 'selection'
+        : (startMemory === configuredStart ? 'scene-config default' : 'first available memory');
       const repeat = settings.duration_seconds === 'N/A';
-      setSimulationStatus(`Preparing the scene for ${startMemory}…`, 'info');
+      setSimulationStatus(`Preparing the scene for ${startMemory} (${startMemorySource})…`, 'info');
       const sigmaState = await requestSigmaSceneState();
       check();
       latestSigmaSceneState = Array.isArray(sigmaState?.sceneObjects) ? sigmaState.sceneObjects : [];
       latestSigmaCameraState = sanitizeSigmaCamera(sigmaState?.camera) || latestSigmaCameraState;
       updateSimulationSceneSummary(latestSigmaSceneState);
 
-      setSimulationStatus(`Starting with ${startMemory}. The server is preparing and rendering the video; this can take several minutes. Progress and remaining time are unavailable.`, 'info');
+      setSimulationStatus(`Starting with ${startMemory} (${startMemorySource}). The server is preparing and rendering the video; this can take several minutes. Progress and remaining time are unavailable.`, 'info');
       const simulationRequest = {
         start_memory_filename: startMemory,
         memory_filename: startMemory,
@@ -921,7 +924,7 @@ function initializeSimulation() {
         setSimulationStatus('The rendered video could not be played.', 'error');
       };
       const mode = repeat ? 'Repeating the same clip; this is not live streaming.' : 'Playing once.';
-      setSimulationStatus(`Starting memory: ${startMemory}. ${mode}${timingText}`, 'success');
+      setSimulationStatus(`Starting memory: ${startMemory} (${startMemorySource}). ${mode}${timingText}`, 'success');
       try { await simulationRunVideo.play(); }
       catch (error) {
         check();
