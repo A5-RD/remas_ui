@@ -342,6 +342,12 @@ function initializeSimulation() {
   const simulationRunProgress = document.getElementById('simulation-run-progress');
   const simulationRunElapsed = document.getElementById('simulation-run-elapsed');
   const simulationRunVideo = document.getElementById('simulation-run-video');
+  const rightPanelSimStatus = document.getElementById('right-panel-sim-status');
+  const rightPanelSimText = document.getElementById('right-panel-sim-text');
+  const rightPanelSimProgress = document.getElementById('right-panel-sim-progress');
+  const rightPanelSimElapsed = document.getElementById('right-panel-sim-elapsed');
+  const simulationInlinePlayback = document.getElementById('simulation-inline-playback');
+  const simulationInlineVideo = document.getElementById('simulation-inline-video');
   const simulationRunSubmit = document.getElementById('simulation-run-submit');
   const simulationRunPlay = document.getElementById('simulation-run-play');
   const simulationRunLive = document.getElementById('simulation-run-live');
@@ -353,6 +359,15 @@ function initializeSimulation() {
   let simulationSession = null;
   let simulationSessionToken = 0;
   let modalOpenToken = 0;
+
+  function clearVideoElement(videoEl) {
+    if (!videoEl) return;
+    videoEl.pause();
+    videoEl.onerror = null;
+    videoEl.removeAttribute('src');
+    videoEl.load();
+    videoEl.style.display = 'none';
+  }
 
   function setSimulationBusy(busy) {
     simulationRunSubmit.disabled = busy;
@@ -371,10 +386,13 @@ function initializeSimulation() {
   function startSimulationProgress(session) {
     const started = Date.now();
     simulationRunProgress.hidden = false;
+    if (rightPanelSimProgress) rightPanelSimProgress.hidden = false;
     const update = () => {
       if (!isCurrentSession(session)) return;
       const seconds = Math.floor((Date.now() - started) / 1000);
-      simulationRunElapsed.textContent = `Elapsed ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+      const elapsedText = `Elapsed ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+      simulationRunElapsed.textContent = elapsedText;
+      if (rightPanelSimElapsed) rightPanelSimElapsed.textContent = elapsedText;
     };
     update();
     session.progressTimer = setInterval(update, 1000);
@@ -383,6 +401,7 @@ function initializeSimulation() {
   function stopSimulationProgress(session) {
     if (session?.progressTimer != null) clearInterval(session.progressTimer);
     simulationRunProgress.hidden = true;
+    if (rightPanelSimProgress) rightPanelSimProgress.hidden = true;
   }
 
   function beginSimulationSession() {
@@ -391,12 +410,11 @@ function initializeSimulation() {
     const session = { token: ++simulationSessionToken, controller: new AbortController(), user: auth.currentUser };
     simulationSession = session;
     setSimulationBusy(true);
-    simulationRunVideo.pause();
-    simulationRunVideo.onerror = null;
-    simulationRunVideo.removeAttribute('src');
-    simulationRunVideo.load();
+    clearVideoElement(simulationRunVideo);
+    clearVideoElement(simulationInlineVideo);
     simulationRunVideo.loop = false;
-    simulationRunVideo.style.display = 'none';
+    if (simulationInlineVideo) simulationInlineVideo.loop = false;
+    if (simulationInlinePlayback) simulationInlinePlayback.hidden = true;
     return session;
   }
 
@@ -412,11 +430,9 @@ function initializeSimulation() {
       document.getElementById('sigma-iframe')?.contentWindow?.postMessage({ type: 'live-stop', requestId: session.liveId }, window.location.origin);
     }
     simulationRunModal.classList.remove('live-preview');
-    simulationRunVideo.pause();
-    simulationRunVideo.onerror = null;
-    simulationRunVideo.removeAttribute('src');
-    simulationRunVideo.load();
-    simulationRunVideo.style.display = 'none';
+    clearVideoElement(simulationRunVideo);
+    clearVideoElement(simulationInlineVideo);
+    if (simulationInlinePlayback) simulationInlinePlayback.hidden = true;
     setSimulationBusy(false);
     setSimulationStatus('Stopped in the browser. A server render already started may continue.', 'info');
   }
@@ -438,15 +454,12 @@ function initializeSimulation() {
     if (requireMemory && !/^[a-z]{5}[0-9]{5}\.json$/.test(memoryFilename)) {
       throw new Error('Enter a memory filename with five lowercase letters, five digits, and .json.');
     }
-    const hasCameraPreset = Boolean(simulationCameraPresetSelect.value && availableCameraPresets.length);
-    if (!hasCameraPreset && !latestSigmaCameraState) {
-      throw new Error('Load a scene configuration or set a camera view in Σ before starting a simulation.');
-    }
+    const chosenCameraPreset = String(simulationCameraPresetSelect.value || '').trim();
     return {
       memoryFilename,
       durationSeconds,
       armatureName: simulationArmatureInput.value.trim() || null,
-      cameraPreset: hasCameraPreset ? (simulationCameraPresetSelect.value || defaultCameraPresetId) : null,
+      cameraPreset: chosenCameraPreset || null,
     };
   }
 
@@ -517,6 +530,8 @@ function initializeSimulation() {
     simulationRunStatus.style.background = palette.background;
     simulationRunStatus.style.borderColor = palette.border;
     simulationRunStatus.style.color = palette.color;
+    if (rightPanelSimText) rightPanelSimText.textContent = message;
+    if (rightPanelSimStatus) rightPanelSimStatus.dataset.tone = tone;
   }
 
   function formatTimingBreakdown(timings) {
@@ -915,17 +930,20 @@ function initializeSimulation() {
       setSimulationStatus('Render finished. Preparing video playback…', 'info');
       const videoUrl = payload.url || await resolveStoragePathUrl(payload.storage_path);
       check();
-      simulationRunVideo.src = safeResultUrl(videoUrl);
-      simulationRunVideo.loop = repeat;
-      simulationRunVideo.style.display = 'block';
-      simulationRunVideo.onerror = () => {
+      const playbackVideo = simulationInlineVideo || simulationRunVideo;
+      playbackVideo.src = safeResultUrl(videoUrl);
+      playbackVideo.loop = repeat;
+      playbackVideo.style.display = 'block';
+      if (simulationInlinePlayback) simulationInlinePlayback.hidden = false;
+      simulationRunVideo.style.display = 'none';
+      playbackVideo.onerror = () => {
         if (session.token !== simulationSessionToken || session.controller.signal.aborted || auth.currentUser !== user) return;
         simulationRunStop.disabled = true;
         setSimulationStatus('The rendered video could not be played.', 'error');
       };
       const mode = repeat ? 'Repeating the same clip; this is not live streaming.' : 'Playing once.';
       setSimulationStatus(`Starting memory: ${startMemory} (${startMemorySource}). ${mode}${timingText}`, 'success');
-      try { await simulationRunVideo.play(); }
+      try { await playbackVideo.play(); }
       catch (error) {
         check();
         if (error?.name !== 'NotAllowedError') throw error;
@@ -938,16 +956,14 @@ function initializeSimulation() {
         snapshotStatus.textContent = `Unable to load saved snapshot: ${error?.message || error}`;
         zipRequirement.textContent = '(unknown)';
       }
-      simulationRunVideo.onerror = null;
-      simulationRunVideo.pause();
-      simulationRunVideo.removeAttribute('src');
-      simulationRunVideo.load();
-      simulationRunVideo.style.display = 'none';
+      clearVideoElement(simulationRunVideo);
+      clearVideoElement(simulationInlineVideo);
+      if (simulationInlinePlayback) simulationInlinePlayback.hidden = true;
       setSimulationStatus(`Render failed (${traceId}): ${error?.message || error}`, 'error');
     } finally {
       if (isCurrentSession(session) && auth.currentUser === user) {
         finishSimulationSession(session);
-        if (simulationRunVideo.style.display !== 'none' && !simulationRunVideo.error) simulationRunStop.disabled = false;
+        if (simulationInlineVideo?.style.display !== 'none' && !simulationInlineVideo?.error) simulationRunStop.disabled = false;
       }
     }
   }
