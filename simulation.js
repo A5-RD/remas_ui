@@ -675,6 +675,11 @@ function initializeSimulation() {
     simulationRunModal.style.display = 'none';
   }
 
+  function hideSimulationRunModalForActiveRun() {
+    if (!simulationRunModal) return;
+    simulationRunModal.style.display = 'none';
+  }
+
   async function openSimulationRunModal() {
     if (simulationRunModal.style.display === 'flex') return;
     const openToken = ++modalOpenToken;
@@ -817,6 +822,7 @@ function initializeSimulation() {
     if (!user) { setSimulationStatus('User not authenticated.', 'error'); return; }
     const session = beginSimulationSession();
     if (!session) return;
+    hideSimulationRunModalForActiveRun();
     startSimulationProgress(session);
     setSimulationStatus('Preparing simulation and checking your account…', 'info');
     const check = () => {
@@ -1019,6 +1025,7 @@ function initializeSimulation() {
     }
     const session = beginSimulationSession();
     if (!session) return;
+    hideSimulationRunModalForActiveRun();
     let segment = 0;
     let traceId = '';
     try {
