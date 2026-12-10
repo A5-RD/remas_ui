@@ -440,6 +440,9 @@ function initializeSimulation() {
 
   function finishSimulationSession(session) {
     if (!isCurrentSession(session)) return;
+    if (session?.live && session.liveId) {
+      sendSigmaMessage({ type: 'live-stop', requestId: session.liveId });
+    }
     stopSimulationProgress(session);
     simulationSession = null;
     setSimulationBusy(false);
@@ -983,6 +986,15 @@ function initializeSimulation() {
         ? 'selection'
         : (startMemory === configuredStart ? 'scene-config default' : 'first available memory');
       const repeat = settings.duration_seconds === 'N/A';
+
+      sigmaBtn.click();
+      sendSigmaMessage({ type: 'hide-render-preview' });
+      try {
+        await applySelectedPresetToSigma();
+      } catch (error) {
+        console.warn('[simulation] unable to apply preset objects to Sigma before render', error);
+      }
+
       setSimulationStatus(`Preparing the scene for ${startMemory} (${startMemorySource})…`, 'info');
       const sigmaState = await requestSigmaSceneState();
       check();
@@ -1002,6 +1014,32 @@ function initializeSimulation() {
       const sigmaCamera = sanitizeSigmaCamera(latestSigmaCameraState);
       if (sigmaCamera) simulationRequest.camera = sigmaCamera;
       if (savedMemorySnapshot?.memory_snapshot_id) simulationRequest.memory_snapshot_id = savedMemorySnapshot.memory_snapshot_id;
+
+      try {
+        const livePayloadResponse = await postSimulationJson('/playback/live-plan', {
+          start_memory_filename: startMemory,
+          duration_seconds: runSettings.durationSeconds,
+          fps: 12,
+          armature_name: runSettings.armatureName,
+          camera_preset: runSettings.cameraPreset || config.default || null,
+        }, session, `${traceId}-live-plan`);
+        const livePayload = await readApiResponse(livePayloadResponse, 'Live planning');
+        check();
+        if (livePayload?.version === 1 && livePayload?.plan) {
+          session.live = true;
+          session.liveId = `render-live-${session.token}-${Date.now()}`;
+          sendSigmaMessage({
+            type: 'live-plan',
+            requestId: session.liveId,
+            payload: livePayload,
+            approximateMappingConfirmed: true,
+          });
+          setSimulationStatus('Interactive 3D preview started in Sigma. You can pan while rendering continues.', 'info');
+        }
+      } catch (error) {
+        console.warn('[simulation] live preview setup failed; continuing normal render', error);
+      }
+
       const response = await postSimulationJson(`/api/blender/simulate/${encodeURIComponent(defaultSimulationBlendFilename)}`,
         simulationRequest, session, traceId);
       const payload = await readApiResponse(response, 'Simulation');
@@ -1013,8 +1051,6 @@ function initializeSimulation() {
       setSimulationStatus('Render finished. Preparing video playback…', 'info');
       const videoUrl = payload.url || await resolveStoragePathUrl(payload.storage_path);
       check();
-      sigmaBtn.click();
-      sendSigmaMessage({ type: 'show-render-preview', url: safeResultUrl(videoUrl) });
       const playbackVideo = simulationInlineVideo || simulationRunVideo;
       playbackVideo.src = safeResultUrl(videoUrl);
       playbackVideo.loop = repeat;
