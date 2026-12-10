@@ -79,11 +79,31 @@
       transform: translate(-50%, -50%);
       background: #ccc;
       padding: 20px;
+      padding-top: 36px;
       border-radius: 10px;
       text-align: center;
       width: 320px;
       box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
       z-index: 1000;
+      position: fixed;
+    }
+    #reset-close {
+      position: absolute;
+      top: 8px;
+      right: 10px;
+      border: none;
+      background: transparent;
+      color: black;
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+      width: auto;
+      padding: 0;
+      margin: 0;
+    }
+    #reset-close:hover {
+      background: transparent;
+      color: #444;
     }
     #reset-message {
       margin-top: 10px;
@@ -124,6 +144,7 @@
 
   <!-- Reset Password -->
   <div id="reset-popup">
+    <button id="reset-close" aria-label="Close reset password dialog">×</button>
     <h2>Reset Password</h2>
     <input type="email" id="reset-email" placeholder="Enter your email" />
     <button id="submit-reset">Submit</button>
@@ -200,11 +221,29 @@
         });
     };
 
-    // Forgot Password
-    document.getElementById("forgot-password").onclick = function() {
+    function showResetPopup() {
       document.getElementById("reset-popup").style.display = "block";
       document.getElementById("reset-message").textContent = "";
+    }
+
+    function hideResetPopup() {
+      document.getElementById("reset-popup").style.display = "none";
+    }
+
+    // Forgot Password
+    document.getElementById("forgot-password").onclick = function() {
+      showResetPopup();
     };
+
+    document.getElementById("reset-close").onclick = function() {
+      hideResetPopup();
+    };
+
+    document.addEventListener("keydown", function(event) {
+      if (event.key === "Escape" && document.getElementById("reset-popup").style.display === "block") {
+        hideResetPopup();
+      }
+    });
 
     // Reset Password
     document.getElementById("submit-reset").onclick = function() {
@@ -219,11 +258,11 @@
       sendPasswordResetEmail(auth, resetEmail)
         .then(() => {
           resetMsg.textContent = "Check your inbox for reset instructions.";
-          setTimeout(() => { document.getElementById("reset-popup").style.display = "none"; }, 2000);
+          setTimeout(() => { hideResetPopup(); }, 2000);
         })
         .catch(() => {
           resetMsg.textContent = "Check your inbox for reset instructions.";
-          setTimeout(() => { document.getElementById("reset-popup").style.display = "none"; }, 2000);
+          setTimeout(() => { hideResetPopup(); }, 2000);
         });
     };
   </script>
