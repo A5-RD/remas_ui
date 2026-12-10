@@ -79,10 +79,46 @@
       border: 1px solid #00d0ff44;
       pointer-events: none;
     }
+
+    #render-preview-wrap {
+      display: none;
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      background: #000;
+    }
+    #render-preview {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+    #render-preview-close {
+      position: absolute;
+      top: 10px;
+      right: 12px;
+      z-index: 21;
+      border: 1px solid #666;
+      background: rgba(0,0,0,0.65);
+      color: #fff;
+      font-size: 16px;
+      line-height: 1;
+      padding: 6px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    #render-preview-close:hover {
+      border-color: #00d0ff;
+      color: #00d0ff;
+    }
   </style>
 </head>
 <body>
   <div id="canvas-container"></div>
+  <div id="render-preview-wrap" aria-live="polite">
+    <button id="render-preview-close" title="Close render preview" aria-label="Close render preview">×</button>
+    <video id="render-preview" controls playsinline></video>
+  </div>
   <div id="drop-hint" role="status">No 3D model loaded.<br>Upload an object and load it into the scene.</div>
   <div id="model-list"></div>
   <div id="loading-overlay">Loading model...</div>
@@ -197,11 +233,32 @@
     const dropHint = document.getElementById('drop-hint');
     const statusEl = document.getElementById('status');
     const loadingOverlay = document.getElementById('loading-overlay');
+    const renderPreviewWrap = document.getElementById('render-preview-wrap');
+    const renderPreviewVideo = document.getElementById('render-preview');
+    const renderPreviewClose = document.getElementById('render-preview-close');
 
     function setStatus(msg) {
       statusEl.textContent = msg;
       if (msg) setTimeout(() => { if (statusEl.textContent === msg) statusEl.textContent = ''; }, 5000);
     }
+
+    function hideRenderPreview() {
+      renderPreviewVideo.pause();
+      renderPreviewVideo.removeAttribute('src');
+      renderPreviewVideo.load();
+      renderPreviewWrap.style.display = 'none';
+    }
+
+    function showRenderPreview(url) {
+      if (!url || typeof url !== 'string') return;
+      renderPreviewVideo.src = url;
+      renderPreviewWrap.style.display = 'block';
+      renderPreviewVideo.play().catch(() => {
+        /* autoplay may be blocked; controls are visible */
+      });
+    }
+
+    renderPreviewClose.addEventListener('click', hideRenderPreview);
 
     function centerAndScale(object) {
       const box = new THREE.Box3().setFromObject(object);
@@ -276,6 +333,26 @@
       return { ...base, lens: Number.isFinite(lens) && lens > 0 ? lens : 42 };
     }
 
+    function applyCameraState(cameraState) {
+      if (!cameraState || typeof cameraState !== 'object') return false;
+      const location = Array.isArray(cameraState.location) ? cameraState.location : null;
+      const rotation = Array.isArray(cameraState.rotation_euler) ? cameraState.rotation_euler : null;
+      if (!location || location.length !== 3 || !location.every(Number.isFinite)) return false;
+      if (!rotation || rotation.length !== 3 || !rotation.every(Number.isFinite)) return false;
+
+      camera.position.set(location[0], location[1], location[2]);
+      camera.rotation.set(rotation[0], rotation[1], rotation[2], 'XYZ');
+
+      const lens = Number(cameraState.lens);
+      if (Number.isFinite(lens) && lens > 0 && camera.setFocalLength) {
+        camera.setFocalLength(lens);
+      }
+
+      camera.updateProjectionMatrix();
+      controls.update();
+      return true;
+    }
+
     function publishSceneState(requestId = null) {
       window.parent.postMessage({
         type: 'sigma-scene-state',
@@ -285,8 +362,31 @@
       }, window.location.origin);
     }
 
-    function loadModelFromURL(url, filename) {
+    function sanitizeTransform(value) {
+      if (!value || typeof value !== 'object') return null;
+      const position = Array.isArray(value.position) && value.position.length === 3 && value.position.every(Number.isFinite)
+        ? value.position.map(Number)
+        : null;
+      const rotation = Array.isArray(value.rotation) && value.rotation.length === 3 && value.rotation.every(Number.isFinite)
+        ? value.rotation.map(Number)
+        : null;
+      const scale = Array.isArray(value.scale) && value.scale.length === 3 && value.scale.every((entry) => Number.isFinite(entry) && entry > 0)
+        ? value.scale.map(Number)
+        : null;
+      if (!position || !rotation || !scale) return null;
+      return { position, rotation, scale };
+    }
+
+    function applyTransform(object, transform) {
+      object.position.set(transform.position[0], transform.position[1], transform.position[2]);
+      object.rotation.set(transform.rotation[0], transform.rotation[1], transform.rotation[2]);
+      object.scale.set(transform.scale[0], transform.scale[1], transform.scale[2]);
+    }
+
+    function loadModelFromURL(url, filename, options = null) {
       const ext = filename.split('.').pop().toLowerCase();
+      const transform = sanitizeTransform(options?.transform);
+      const fitView = options?.fitView !== false;
 
       loadingOverlay.style.display = 'block';
       setStatus(`Loading ${filename}…`);
@@ -300,7 +400,11 @@
             if (tag.dataset.filename === filename) tag.remove();
           }
         }
-        centerAndScale(object);
+        if (transform) {
+          applyTransform(object, transform);
+        } else {
+          centerAndScale(object);
+        }
         scene.add(object);
         loadedModels.set(filename, object);
         addModelTag(filename, object);
@@ -309,14 +413,16 @@
         setStatus(`Loaded: ${filename}`);
         window.parent.postMessage({ type: 'sigma-status', level: 'info', message: `Loaded ${filename}` }, window.location.origin);
 
-        // Frame camera on new model
-        const box = new THREE.Box3().setFromObject(object);
-        const center = box.getCenter(new THREE.Vector3());
-        const size = box.getSize(new THREE.Vector3());
-        const dist = Math.max(size.x, size.y, size.z) * 2.5;
-        camera.position.set(center.x + dist * 0.6, center.y + dist * 0.5, center.z + dist);
-        controls.target.copy(center);
-        controls.update();
+        if (fitView) {
+          // Frame camera on new model
+          const box = new THREE.Box3().setFromObject(object);
+          const center = box.getCenter(new THREE.Vector3());
+          const size = box.getSize(new THREE.Vector3());
+          const dist = Math.max(size.x, size.y, size.z) * 2.5;
+          camera.position.set(center.x + dist * 0.6, center.y + dist * 0.5, center.z + dist);
+          controls.target.copy(center);
+          controls.update();
+        }
         publishSceneState();
       };
 
@@ -372,13 +478,32 @@
         return;
       }
       if (event.data?.type === 'load-model') {
-        const { url, filename, requestId } = event.data;
+        const { url, filename, requestId, options } = event.data;
         window.parent.postMessage({
           type: 'sigma-load-ack',
           requestId: requestId ?? null,
           filename: filename ?? null,
         }, window.location.origin);
-        if (url && filename) loadModelFromURL(url, filename);
+        if (url && filename) loadModelFromURL(url, filename, options);
+        return;
+      }
+
+      if (event.data?.type === 'set-camera') {
+        const ok = applyCameraState(event.data.camera || null);
+        if (ok) {
+          setStatus('Applied camera from simulation preset.');
+          publishSceneState();
+        }
+        return;
+      }
+
+      if (event.data?.type === 'show-render-preview') {
+        showRenderPreview(event.data.url);
+        return;
+      }
+
+      if (event.data?.type === 'hide-render-preview') {
+        hideRenderPreview();
         return;
       }
 
