@@ -430,6 +430,7 @@ function initializeSimulation() {
       clearTimeout(session.ackTimeout);
       document.getElementById('sigma-iframe')?.contentWindow?.postMessage({ type: 'live-stop', requestId: session.liveId }, window.location.origin);
     }
+    sendSigmaMessage({ type: 'hide-render-preview' });
     simulationRunModal.classList.remove('live-preview');
     clearVideoElement(simulationRunVideo);
     clearVideoElement(simulationInlineVideo);
@@ -1048,28 +1049,13 @@ function initializeSimulation() {
       if (timingText) {
         console.info('[simulation] timing breakdown', { traceId, timings: payload.timings });
       }
-      setSimulationStatus('Render finished. Preparing video playback…', 'info');
+      setSimulationStatus('Render finished. Opening video in Sigma…', 'info');
       const videoUrl = payload.url || await resolveStoragePathUrl(payload.storage_path);
       check();
-      const playbackVideo = simulationInlineVideo || simulationRunVideo;
-      playbackVideo.src = safeResultUrl(videoUrl);
-      playbackVideo.loop = repeat;
-      playbackVideo.style.display = 'block';
-      if (simulationInlinePlayback) simulationInlinePlayback.hidden = false;
-      simulationRunVideo.style.display = 'none';
-      playbackVideo.onerror = () => {
-        if (session.token !== simulationSessionToken || session.controller.signal.aborted || auth.currentUser !== user) return;
-        simulationRunStop.disabled = true;
-        setSimulationStatus('The rendered video could not be played.', 'error');
-      };
+      sigmaBtn.click();
+      sendSigmaMessage({ type: 'show-render-preview', url: safeResultUrl(videoUrl) });
       const mode = repeat ? 'Repeating the same clip; this is not live streaming.' : 'Playing once.';
-      setSimulationStatus(`Starting memory: ${startMemory} (${startMemorySource}). ${mode}${timingText}`, 'success');
-      try { await playbackVideo.play(); }
-      catch (error) {
-        check();
-        if (error?.name !== 'NotAllowedError') throw error;
-        setSimulationStatus(`Autoplay was blocked; use the video controls. ${mode}`, 'info');
-      }
+      setSimulationStatus(`Starting memory: ${startMemory} (${startMemorySource}). Video is shown in Sigma only. ${mode}${timingText}`, 'success');
     } catch (error) {
       if (!isCurrentSession(session) || auth.currentUser !== user) return;
       console.error('[simulation] render failed', { traceId, error });
