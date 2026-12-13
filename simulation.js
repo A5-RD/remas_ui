@@ -1074,13 +1074,13 @@ function initializeSimulation() {
       latestSigmaCameraState = sanitizeSigmaCamera(sigmaState?.camera) || latestSigmaCameraState;
       updateSimulationSceneSummary(latestSigmaSceneState);
 
-      setSimulationStatus(`Starting with ${startMemory} (${startMemorySource}). The server is preparing and rendering the video; this can take several minutes. Progress and remaining time are unavailable.`, 'info');
+      setSimulationStatus(`Starting with ${startMemory} (${startMemorySource}). Running fast preview mode for quicker turnaround. Progress and remaining time are unavailable.`, 'info');
       const simulationRequest = {
         start_memory_filename: startMemory,
         memory_filename: startMemory,
         duration_seconds: repeat ? null : settings.duration_seconds,
         camera_preset: runSettings.cameraPreset || config.default || null,
-        high_quality: true,
+        high_quality: false,
         embodiment_mode: 'simulation',
         scene_objects: latestSigmaSceneState,
       };
