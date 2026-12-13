@@ -711,9 +711,61 @@ function initializeSimulation() {
     if (exactCaseInsensitive) return exactCaseInsensitive;
 
     if (/\.(blend|blend1)$/i.test(desired)) {
-      return findConvertedOutput(desired, availableObjectFilenames);
+      const converted = findConvertedOutput(desired, availableObjectFilenames);
+      if (converted) return converted;
+    }
+
+    const desiredLower = desired.toLowerCase();
+    const renderable = availableObjectFilenames.filter((name) => {
+      const ext = (name.split('.').pop() || '').toLowerCase();
+      return RENDERABLE_EXTS.has(ext);
+    });
+
+    const normalizeStem = (value) => value
+      .toLowerCase()
+      .replace(/\.[^.]+$/, '')
+      .replace(/_[0-9a-f]{8,}$/i, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+    const desiredStem = normalizeStem(desiredLower);
+    const stemMatch = renderable.find((name) => normalizeStem(name) === desiredStem);
+    if (stemMatch) return stemMatch;
+
+    const fuzzyContains = renderable.find((name) => {
+      const stem = normalizeStem(name);
+      return desiredStem && (stem.includes(desiredStem) || desiredStem.includes(stem));
+    });
+    if (fuzzyContains) return fuzzyContains;
+
+    if (desiredLower.includes('grand_piano') || desiredLower.includes('piano')) {
+      const pianoMatch = renderable.find((name) => name.toLowerCase().includes('piano'));
+      if (pianoMatch) return pianoMatch;
     }
     return null;
+  }
+
+  function resolveSigmaAvatarFilename() {
+    const renderable = availableObjectFilenames.filter((name) => {
+      const ext = (name.split('.').pop() || '').toLowerCase();
+      return RENDERABLE_EXTS.has(ext);
+    });
+    if (!renderable.length) return null;
+
+    const preferred = [
+      'ava_1.8_dress_packed.glb',
+      'ava_1.8_dress_packed.gltf',
+      'ava_1_8_dress_packed.glb',
+    ];
+    for (const candidate of preferred) {
+      const exact = renderable.find((name) => name.toLowerCase() === candidate.toLowerCase());
+      if (exact) return exact;
+    }
+
+    const convertedDefault = findConvertedOutput(defaultSimulationBlendFilename, availableObjectFilenames);
+    if (convertedDefault) return convertedDefault;
+
+    return renderable.find((name) => name.toLowerCase().includes('ava')) || null;
   }
 
   async function applySelectedPresetToSigma() {
@@ -727,20 +779,39 @@ function initializeSimulation() {
     const objectMap = initialScene && typeof initialScene === 'object' && initialScene.objects && typeof initialScene.objects === 'object'
       ? initialScene.objects
       : null;
-    if (!objectMap) return;
+    const avatarTransform = sanitizeInitialSceneTransform(initialScene?.avatar);
 
-    const entries = Object.entries(objectMap)
+    const entries = Object.entries(objectMap || {})
       .map(([name, transform]) => ({
         requestedName: name,
         resolvedName: resolveSigmaObjectFilename(name),
         transform: sanitizeInitialSceneTransform(transform),
       }))
       .filter((entry) => entry.resolvedName && entry.transform);
-    if (!entries.length) return;
+
+    if (avatarTransform) {
+      const avatarName = resolveSigmaAvatarFilename();
+      if (avatarName) {
+        entries.unshift({
+          requestedName: 'avatar',
+          resolvedName: avatarName,
+          transform: avatarTransform,
+        });
+      }
+    }
+
+    const dedupedEntries = [];
+    const seenNames = new Set();
+    for (const entry of entries) {
+      if (seenNames.has(entry.resolvedName)) continue;
+      seenNames.add(entry.resolvedName);
+      dedupedEntries.push(entry);
+    }
+    if (!dedupedEntries.length) return;
 
     sigmaBtn.click();
     const basePath = `users/${userEmail}/objects/`;
-    await Promise.all(entries.map(async (entry) => {
+    await Promise.all(dedupedEntries.map(async (entry) => {
       const objectRef = ref(storage, `${basePath}${entry.resolvedName}`);
       const downloadURL = await getDownloadURL(objectRef);
       loadObjectInSigma(downloadURL, entry.resolvedName, {
@@ -1009,6 +1080,7 @@ function initializeSimulation() {
         memory_filename: startMemory,
         duration_seconds: repeat ? null : settings.duration_seconds,
         camera_preset: runSettings.cameraPreset || config.default || null,
+        high_quality: true,
         embodiment_mode: 'simulation',
         scene_objects: latestSigmaSceneState,
       };
@@ -1017,14 +1089,29 @@ function initializeSimulation() {
       if (savedMemorySnapshot?.memory_snapshot_id) simulationRequest.memory_snapshot_id = savedMemorySnapshot.memory_snapshot_id;
 
       try {
-        const livePayloadResponse = await postSimulationJson('/playback/live-plan', {
+        const liveRequestBody = {
           start_memory_filename: startMemory,
           duration_seconds: runSettings.durationSeconds,
           fps: 12,
           armature_name: runSettings.armatureName,
           camera_preset: runSettings.cameraPreset || config.default || null,
-        }, session, `${traceId}-live-plan`);
-        const livePayload = await readApiResponse(livePayloadResponse, 'Live planning');
+        };
+        let livePayloadResponse = await postSimulationJson('/playback/live-plan',
+          liveRequestBody, session, `${traceId}-live-plan`);
+        let livePayload;
+        try {
+          livePayload = await readApiResponse(livePayloadResponse, 'Live planning');
+        } catch (error) {
+          const message = String(error?.message || error);
+          if (!/\(404\)/.test(message)) throw error;
+          const fallbackResponse = await postSimulationJson('/playback/plan',
+            liveRequestBody, session, `${traceId}-plan-fallback`);
+          const fallbackPayload = await readApiResponse(fallbackResponse, 'Playback planning fallback');
+          livePayload = {
+            version: 1,
+            plan: fallbackPayload?.plan,
+          };
+        }
         check();
         if (livePayload?.version === 1 && livePayload?.plan) {
           session.live = true;
