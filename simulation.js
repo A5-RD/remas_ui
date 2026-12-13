@@ -56,6 +56,7 @@ function initializeSimulation() {
   let availableCameraPresets = [];
   let availableObjectFilenames = [];
   let savedMemorySnapshot = null;
+  const INTERACTIVE_PREVIEW_ONLY = true;
 
   function safeResultUrl(url) {
     if (isLocal && new URL(url, window.location.origin).origin !== window.location.origin) {
@@ -1088,6 +1089,7 @@ function initializeSimulation() {
       if (sigmaCamera) simulationRequest.camera = sigmaCamera;
       if (savedMemorySnapshot?.memory_snapshot_id) simulationRequest.memory_snapshot_id = savedMemorySnapshot.memory_snapshot_id;
 
+      let livePreviewReady = false;
       try {
         const liveRequestBody = {
           start_memory_filename: startMemory,
@@ -1122,10 +1124,17 @@ function initializeSimulation() {
             payload: livePayload,
             approximateMappingConfirmed: true,
           });
+          livePreviewReady = true;
           setSimulationStatus('Interactive 3D preview started in Sigma. You can pan while rendering continues.', 'info');
         }
       } catch (error) {
         console.warn('[simulation] live preview setup failed; continuing normal render', error);
+      }
+
+      if (INTERACTIVE_PREVIEW_ONLY && livePreviewReady) {
+        setSimulationStatus(`Starting memory: ${startMemory} (${startMemorySource}). Interactive solid preview is running in Sigma. Pan/zoom is enabled; no video render is generated in this mode.`, 'success');
+        session.live = false;
+        return;
       }
 
       const response = await postSimulationJson(`/api/blender/simulate/${encodeURIComponent(defaultSimulationBlendFilename)}`,
