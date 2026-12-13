@@ -823,6 +823,13 @@ function initializeSimulation() {
     setSimulationStatus(`Applied initial scene objects from preset "${preset.id}" to Sigma.`, 'info');
   }
 
+  async function ensureObjectCatalogLoadedForPreset() {
+    if (availableObjectFilenames.length) return;
+    const userEmail = normalizeUserKey(auth.currentUser?.email);
+    if (!userEmail) return;
+    await loadObjectsList(userEmail);
+  }
+
   function closeSimulationRunModal() {
     stopSimulation();
     simulationRunModal.style.display = 'none';
@@ -1063,6 +1070,7 @@ function initializeSimulation() {
       sigmaBtn.click();
       sendSigmaMessage({ type: 'hide-render-preview' });
       try {
+        await ensureObjectCatalogLoadedForPreset();
         await applySelectedPresetToSigma();
       } catch (error) {
         console.warn('[simulation] unable to apply preset objects to Sigma before render', error);

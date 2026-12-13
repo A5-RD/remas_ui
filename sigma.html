@@ -148,7 +148,7 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-    import { createLivePreview } from './sigma-live.js?v=20261109b';
+    import { createLivePreview } from './sigma-live.js?v=20261213a';
 
     if (location.hostname === '127.0.0.1') {
       THREE.DefaultLoadingManager.setURLModifier(url => {
@@ -171,8 +171,7 @@
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(window.devicePixelRatio);
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = false;
     document.getElementById('canvas-container').appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -187,8 +186,7 @@
 
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
     dirLight.position.set(6, 12, 8);
-    dirLight.castShadow = true;
-    dirLight.shadow.mapSize.set(2048, 2048);
+    dirLight.castShadow = false;
     scene.add(dirLight);
 
     const fillLight = new THREE.DirectionalLight(0x8888ff, 0.4);

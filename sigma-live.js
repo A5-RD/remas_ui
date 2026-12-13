@@ -11,6 +11,9 @@ export function createLivePreview(THREE, getModels, report) {
       bone.position.copy(rest.position);
       bone.quaternion.copy(rest.quaternion);
     }
+    if (active.rigBasePosition) {
+      active.rig.position.copy(active.rigBasePosition);
+    }
     active = null;
   }
 
@@ -77,8 +80,38 @@ export function createLivePreview(THREE, getModels, report) {
       tracks.push({ bone, property: motion.property, keys });
     }
     if (!tracks.length) throw new Error(`No bone tracks matched ${rig.filename}.${missing.length ? ` Missing: ${missing.join('; ')}` : ''}`);
-    const notes = `Rig: ${rig.filename}. ${tracks.length} track(s). Approximate axes/rest pose; root motion is not applied.${missing.length ? ` Missing bones: ${missing.join('; ')}.` : ''}`;
-    active = { requestId, rig: rig.object, rest, tracks, plan, notes, startedAt: performance.now(), ended: false };
+    let rootMotionKeys = null;
+    const rootMotion = plan.root_motion;
+    if (rootMotion != null) {
+      if (!rootMotion || typeof rootMotion !== 'object' || rootMotion.space !== 'world_offset_meters' || !Array.isArray(rootMotion.keyframes) || !rootMotion.keyframes.length) {
+        throw new Error('Invalid root motion payload for live preview.');
+      }
+      const keys = rootMotion.keyframes.map((key) => {
+        if (!key || !Number.isInteger(key.frame) || key.frame < plan.frame_start || key.frame > plan.frame_end ||
+            !Array.isArray(key.value) || key.value.length !== 3 || !key.value.every(Number.isFinite)) {
+          throw new Error('Invalid root motion keyframe.');
+        }
+        return { frame: key.frame, value: key.value.slice() };
+      }).sort((a, b) => a.frame - b.frame);
+      if (keys.some((key, index) => index > 0 && key.frame === keys[index - 1].frame)) {
+        throw new Error('Root motion contains duplicate keyframes.');
+      }
+      rootMotionKeys = keys;
+    }
+
+    const notes = `Rig: ${rig.filename}. ${tracks.length} track(s). Approximate axes/rest pose.${rootMotionKeys ? ' Root motion enabled.' : ' Root motion not present.'}${missing.length ? ` Missing bones: ${missing.join('; ')}.` : ''}`;
+    active = {
+      requestId,
+      rig: rig.object,
+      rigBasePosition: rig.object.position.clone(),
+      rest,
+      tracks,
+      rootMotionKeys,
+      plan,
+      notes,
+      startedAt: performance.now(),
+      ended: false,
+    };
     report(requestId, 'info', `Experimental preview playing once. ${notes}`);
   }
 
@@ -100,8 +133,18 @@ export function createLivePreview(THREE, getModels, report) {
 
   function update(now) {
     if (!active || active.ended) return;
-    const { plan, rest, tracks } = active;
+    const { plan, rest, tracks, rootMotionKeys, rigBasePosition } = active;
     const frame = Math.min(plan.frame_end, plan.frame_start + Math.max(0, now - active.startedAt) * plan.fps / 1000);
+
+    if (rootMotionKeys && rootMotionKeys.length) {
+      const root = sample(rootMotionKeys, frame);
+      active.rig.position.set(
+        rigBasePosition.x + root[0],
+        rigBasePosition.y + root[2],
+        rigBasePosition.z - root[1],
+      );
+    }
+
     for (const track of tracks) {
       const value = sample(track.keys, frame);
       const original = rest.get(track.bone);
