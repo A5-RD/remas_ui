@@ -57,6 +57,7 @@ function initializeSimulation() {
   let availableObjectFilenames = [];
   let savedMemorySnapshot = null;
   const INTERACTIVE_PREVIEW_ONLY = true;
+  const pendingSigmaLoadResolvers = new Map();
 
   function safeResultUrl(url) {
     if (isLocal && new URL(url, window.location.origin).origin !== window.location.origin) {
@@ -815,7 +816,7 @@ function initializeSimulation() {
     await Promise.all(dedupedEntries.map(async (entry) => {
       const objectRef = ref(storage, `${basePath}${entry.resolvedName}`);
       const downloadURL = await getDownloadURL(objectRef);
-      loadObjectInSigma(downloadURL, entry.resolvedName, {
+      await loadObjectInSigma(downloadURL, entry.resolvedName, {
         transform: entry.transform,
         fitView: false,
       });
@@ -1769,6 +1770,15 @@ function initializeSimulation() {
       return;
     }
 
+    if (event.data?.type === 'sigma-model-loaded') {
+      const resolver = pendingSigmaLoadResolvers.get(event.data.requestId);
+      if (resolver) {
+        pendingSigmaLoadResolvers.delete(event.data.requestId);
+        resolver.resolve();
+      }
+      return;
+    }
+
     if (event.data?.type === 'sigma-scene-state') {
       const requestId = event.data.requestId;
       const sceneObjects = Array.isArray(event.data.sceneObjects) ? event.data.sceneObjects : [];
@@ -1808,10 +1818,20 @@ function initializeSimulation() {
   function loadObjectInSigma(downloadURL, filename, options = null) {
     downloadURL = safeResultUrl(downloadURL);
     const requestId = ++lastSigmaRequestId;
+    const loaded = new Promise((resolve, reject) => {
+      pendingSigmaLoadResolvers.set(requestId, { resolve, reject });
+      window.setTimeout(() => {
+        const resolver = pendingSigmaLoadResolvers.get(requestId);
+        if (!resolver) return;
+        pendingSigmaLoadResolvers.delete(requestId);
+        reject(new Error(`Timed out loading ${filename} in Sigma`));
+      }, 120000);
+    });
     const sent = _sendToSigma(downloadURL, filename, requestId, options);
     if (!sent) {
       pendingSigmaModels.push({ url: downloadURL, filename, requestId, options });
     }
+    return loaded;
   }
 
   function findConvertedOutput(blendFilename, objectNames) {
