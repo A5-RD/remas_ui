@@ -763,6 +763,7 @@ function initializeSimulation() {
     if (!renderable.length) return null;
 
     const preferred = [
+      'ava_1.8_dress_preview.glb',
       'ava_1.8_dress_packed.glb',
       'ava_1.8_dress_packed.gltf',
       'ava_1_8_dress_packed.glb',
@@ -884,6 +885,13 @@ function initializeSimulation() {
       sigmaScenePreparationPromise = null;
     });
     return sigmaScenePreparationPromise;
+  }
+
+  function mapSigmaPreviewObjectsToBlenderObjects(sceneObjects) {
+    return sceneObjects.map((object) => {
+      if (object?.filename !== 'ava_1.8_dress_preview.glb') return object;
+      return { ...object, filename: 'ava_1.8_dress_packed.blend' };
+    });
   }
 
   async function ensureObjectCatalogLoadedForPreset() {
@@ -1155,7 +1163,7 @@ function initializeSimulation() {
         camera_preset: runSettings.cameraPreset || config.default || null,
         high_quality: true,
         embodiment_mode: 'simulation',
-        scene_objects: latestSigmaSceneState,
+        scene_objects: mapSigmaPreviewObjectsToBlenderObjects(latestSigmaSceneState),
       };
       const sigmaCamera = sanitizeSigmaCamera(latestSigmaCameraState);
       if (sigmaCamera) simulationRequest.camera = sigmaCamera;
@@ -1327,7 +1335,7 @@ function initializeSimulation() {
           ...(sanitizeSigmaCamera(latestSigmaCameraState) ? { camera: sanitizeSigmaCamera(latestSigmaCameraState) } : {}),
           force_rerender: true,
           embodiment_mode: 'simulation',
-          scene_objects: latestSigmaSceneState,
+          scene_objects: mapSigmaPreviewObjectsToBlenderObjects(latestSigmaSceneState),
         }, session, traceId);
         const payload = await readApiResponse(renderResponse, 'Simulation');
         if (!isCurrentSession(session)) return;
@@ -1852,6 +1860,15 @@ function initializeSimulation() {
       if (resolver) {
         pendingSigmaLoadResolvers.delete(event.data.requestId);
         resolver.resolve();
+      }
+      return;
+    }
+
+    if (event.data?.type === 'sigma-model-error') {
+      const resolver = pendingSigmaLoadResolvers.get(event.data.requestId);
+      if (resolver) {
+        pendingSigmaLoadResolvers.delete(event.data.requestId);
+        resolver.reject(new Error(`Failed to load ${event.data.filename || 'Sigma model'}: ${event.data.detail || 'unknown error'}`));
       }
       return;
     }
