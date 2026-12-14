@@ -249,8 +249,31 @@
       }, window.location.origin);
     }
 
-    function loadModelFromURL(url, filename) {
+    function sanitizeTransform(value) {
+      if (!value || typeof value !== 'object') return null;
+      const position = Array.isArray(value.position) && value.position.length === 3 && value.position.every(Number.isFinite)
+        ? value.position.map(Number)
+        : null;
+      const rotation = Array.isArray(value.rotation) && value.rotation.length === 3 && value.rotation.every(Number.isFinite)
+        ? value.rotation.map(Number)
+        : null;
+      const scale = Array.isArray(value.scale) && value.scale.length === 3 && value.scale.every((entry) => Number.isFinite(entry) && entry > 0)
+        ? value.scale.map(Number)
+        : null;
+      if (!position || !rotation || !scale) return null;
+      return { position, rotation, scale };
+    }
+
+    function applyTransform(object, transform) {
+      object.position.set(transform.position[0], transform.position[1], transform.position[2]);
+      object.rotation.set(transform.rotation[0], transform.rotation[1], transform.rotation[2]);
+      object.scale.set(transform.scale[0], transform.scale[1], transform.scale[2]);
+    }
+
+    function loadModelFromURL(url, filename, options = null) {
       const ext = filename.split('.').pop().toLowerCase();
+      const transform = sanitizeTransform(options?.transform);
+      const fitView = options?.fitView !== false;
 
       loadingOverlay.style.display = 'block';
       setStatus(`Loading ${filename}…`);
@@ -264,7 +287,11 @@
             if (tag.dataset.filename === filename) tag.remove();
           }
         }
-        centerAndScale(object);
+        if (transform) {
+          applyTransform(object, transform);
+        } else {
+          centerAndScale(object);
+        }
         scene.add(object);
         loadedModels.set(filename, object);
         addModelTag(filename, object);
@@ -272,15 +299,18 @@
         loadingOverlay.style.display = 'none';
         setStatus(`Loaded: ${filename}`);
         window.parent.postMessage({ type: 'sigma-status', level: 'info', message: `Loaded ${filename}` }, window.location.origin);
+        window.parent.postMessage({ type: 'sigma-model-loaded', requestId: options?.requestId ?? null, filename }, window.location.origin);
 
-        // Frame camera on new model
-        const box = new THREE.Box3().setFromObject(object);
-        const center = box.getCenter(new THREE.Vector3());
-        const size = box.getSize(new THREE.Vector3());
-        const dist = Math.max(size.x, size.y, size.z) * 2.5;
-        camera.position.set(center.x + dist * 0.6, center.y + dist * 0.5, center.z + dist);
-        controls.target.copy(center);
-        controls.update();
+        if (fitView) {
+          // Frame camera on new model
+          const box = new THREE.Box3().setFromObject(object);
+          const center = box.getCenter(new THREE.Vector3());
+          const size = box.getSize(new THREE.Vector3());
+          const dist = Math.max(size.x, size.y, size.z) * 2.5;
+          camera.position.set(center.x + dist * 0.6, center.y + dist * 0.5, center.z + dist);
+          controls.target.copy(center);
+          controls.update();
+        }
         publishSceneState();
       };
 
@@ -292,6 +322,12 @@
           type: 'sigma-status',
           level: 'error',
           message: `Failed to load ${filename}`,
+          detail: err?.message || String(err),
+        }, window.location.origin);
+        window.parent.postMessage({
+          type: 'sigma-model-error',
+          requestId: options?.requestId ?? null,
+          filename,
           detail: err?.message || String(err),
         }, window.location.origin);
       };
@@ -336,13 +372,13 @@
         return;
       }
       if (event.data?.type === 'load-model') {
-        const { url, filename, requestId } = event.data;
+        const { url, filename, requestId, options } = event.data;
         window.parent.postMessage({
           type: 'sigma-load-ack',
           requestId: requestId ?? null,
           filename: filename ?? null,
         }, window.location.origin);
-        if (url && filename) loadModelFromURL(url, filename);
+        if (url && filename) loadModelFromURL(url, filename, { ...(options || {}), requestId });
         return;
       }
 

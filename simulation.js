@@ -313,9 +313,11 @@ function initializeSimulation() {
   const apiBase = isLocal ? window.location.origin : "https://remas-api-507506689237.us-central1.run.app";
   const defaultSimulationBlendFilename = 'ava_1.8_dress_packed.blend';
   const defaultCameraPresetId = 'frame';
+  const availableObjectFilenames = [];
   let latestSigmaSceneState = [];
   let sigmaSceneRequestId = 0;
   const pendingSigmaSceneResolvers = new Map();
+  const pendingSigmaLoadResolvers = new Map();
 
   const simulationRunModal = document.getElementById('simulation-run-modal');
   const simulationSceneSummary = document.getElementById('simulation-scene-summary');
@@ -606,6 +608,13 @@ function initializeSimulation() {
     simulationSceneSummary.textContent = `Ava uses ${defaultSimulationBlendFilename} plus ${objectCount} loaded scene object${objectCount === 1 ? '' : 's'}: ${preview}${suffix}.`;
   }
 
+  async function ensureObjectCatalogLoadedForPreset() {
+    if (availableObjectFilenames.length) return;
+    const userEmail = auth.currentUser?.email;
+    if (!userEmail) return;
+    await loadObjectsList(userEmail);
+  }
+
   function closeSimulationRunModal() {
     stopSimulation();
     simulationRunModal.style.display = 'none';
@@ -668,6 +677,81 @@ function initializeSimulation() {
 
       sigmaFrame.contentWindow.postMessage({ type: 'get-scene-state', requestId }, window.location.origin);
     });
+  }
+
+  function sanitizeInitialSceneTransform(value) {
+    if (!value || typeof value !== 'object') return null;
+    const position = Array.isArray(value.position) && value.position.length === 3 && value.position.every(Number.isFinite)
+      ? value.position.map(Number)
+      : null;
+    const rotation = Array.isArray(value.rotation) && value.rotation.length === 3 && value.rotation.every(Number.isFinite)
+      ? value.rotation.map(Number)
+      : null;
+    const scale = Array.isArray(value.scale) && value.scale.length === 3 && value.scale.every((entry) => Number.isFinite(entry) && entry > 0)
+      ? value.scale.map(Number)
+      : null;
+    if (!position || !rotation || !scale) return null;
+    return { position, rotation, scale };
+  }
+
+  function resolvePresetObjectFilename(name) {
+    if (!name || typeof name !== 'string') return null;
+    const exact = availableObjectFilenames.find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+    if (exact) return exact;
+    if (/\.(blend|blend1)$/i.test(name)) {
+      return findConvertedOutput(name, availableObjectFilenames);
+    }
+    return null;
+  }
+
+  async function resolveRenderableObjectUrl(userEmail, requestedName) {
+    const resolved = resolvePresetObjectFilename(requestedName);
+    if (resolved) {
+      const objectRef = ref(storage, `users/${userEmail}/objects/${resolved}`);
+      return { filename: resolved, url: await getDownloadURL(objectRef) };
+    }
+
+    if (/\.(blend|blend1)$/i.test(requestedName)) {
+      const convertResponse = await convertBlendOnBackend(requestedName, null);
+      const url = await resolveConvertedModelUrl(convertResponse);
+      const outputName = convertResponse?.filename || findConvertedOutput(requestedName, availableObjectFilenames);
+      if (outputName && !availableObjectFilenames.includes(outputName)) availableObjectFilenames.push(outputName);
+      return { filename: outputName || requestedName, url };
+    }
+
+    return null;
+  }
+
+  async function applyScenePresetObjectsToSigma(config) {
+    const userEmail = auth.currentUser?.email;
+    if (!userEmail || !config || typeof config !== 'object') return;
+    const presets = Array.isArray(config.presets) ? config.presets : [];
+    const preset = presets.find((entry) => entry?.id === config.default) || presets[0];
+    const initialScene = preset?.initial_scene && typeof preset.initial_scene === 'object' ? preset.initial_scene : {};
+    const objectEntries = Object.entries(initialScene.objects || {})
+      .map(([name, transform]) => ({ name, transform: sanitizeInitialSceneTransform(transform) }))
+      .filter((entry) => entry.transform);
+
+    if (!objectEntries.length) return;
+
+    sigmaBtn.click();
+    await ensureObjectCatalogLoadedForPreset();
+
+    const loaded = [];
+    for (const entry of objectEntries) {
+      try {
+        const resolved = await resolveRenderableObjectUrl(userEmail, entry.name);
+        if (!resolved?.url || !resolved.filename) continue;
+        await loadObjectInSigma(resolved.url, resolved.filename, { transform: entry.transform, fitView: false });
+        loaded.push(resolved.filename);
+      } catch (error) {
+        console.warn('[simulation] skipped preset object load', { name: entry.name, error: error?.message || error });
+      }
+    }
+
+    if (loaded.length) {
+      setSimulationStatus(`Loaded ${loaded.length} preset scene object${loaded.length === 1 ? '' : 's'} into Sigma.`, 'info');
+    }
   }
 
   async function resolveStoragePathUrl(storagePath) {
@@ -807,6 +891,8 @@ function initializeSimulation() {
       const startMemory = settings.start_memory_filename || [...names].sort()[0];
       if (!names.includes(startMemory)) throw new Error(`Starting memory ${startMemory} is not in the ZIP.`);
       const repeat = settings.duration_seconds === 'N/A';
+      await applyScenePresetObjectsToSigma(config);
+      check();
       setSimulationStatus(`Preparing the scene for ${startMemory}…`, 'info');
       const sceneState = await requestSigmaSceneState();
       check();
@@ -1377,7 +1463,7 @@ function initializeSimulation() {
   }
 
   // Queue for models waiting until sigma iframe is ready
-  let pendingSigmaModel = null;
+  const pendingSigmaModels = [];
   let sigmaReady = false;
   let lastSigmaRequestId = 0;
 
@@ -1419,10 +1505,9 @@ function initializeSimulation() {
     }
     if (event.data?.type === 'sigma-ready') {
       sigmaReady = true;
-      if (pendingSigmaModel) {
-        const { url, filename, requestId } = pendingSigmaModel;
-        pendingSigmaModel = null;
-        _sendToSigma(url, filename, requestId);
+      while (pendingSigmaModels.length) {
+        const { url, filename, requestId, options } = pendingSigmaModels.shift();
+        _sendToSigma(url, filename, requestId, options);
       }
       return;
     }
@@ -1438,6 +1523,24 @@ function initializeSimulation() {
         console.error('[sigma]', event.data.message, event.data.detail || '');
       } else {
         console.info('[sigma]', event.data.message, event.data.detail || '');
+      }
+      return;
+    }
+
+    if (event.data?.type === 'sigma-model-loaded') {
+      const resolver = pendingSigmaLoadResolvers.get(event.data.requestId);
+      if (resolver) {
+        pendingSigmaLoadResolvers.delete(event.data.requestId);
+        resolver.resolve();
+      }
+      return;
+    }
+
+    if (event.data?.type === 'sigma-model-error') {
+      const resolver = pendingSigmaLoadResolvers.get(event.data.requestId);
+      if (resolver) {
+        pendingSigmaLoadResolvers.delete(event.data.requestId);
+        resolver.reject(new Error(`Failed to load ${event.data.filename || 'Sigma model'}: ${event.data.detail || 'unknown error'}`));
       }
       return;
     }
@@ -1459,29 +1562,39 @@ function initializeSimulation() {
   const sigmaIframe = document.getElementById('sigma-iframe');
   sigmaIframe?.addEventListener('load', () => {
     sigmaReady = true;
-    if (pendingSigmaModel) {
-      const { url, filename, requestId } = pendingSigmaModel;
-      pendingSigmaModel = null;
-      _sendToSigma(url, filename, requestId);
+    while (pendingSigmaModels.length) {
+      const { url, filename, requestId, options } = pendingSigmaModels.shift();
+      _sendToSigma(url, filename, requestId, options);
     }
   });
 
-  function _sendToSigma(url, filename, requestId = 0) {
+  function _sendToSigma(url, filename, requestId = 0, options = null) {
     const sigmaIframe = document.getElementById('sigma-iframe');
     if (sigmaIframe?.contentWindow) {
-      sigmaIframe.contentWindow.postMessage({ type: 'load-model', url, filename, requestId }, window.location.origin);
+      sigmaIframe.contentWindow.postMessage({ type: 'load-model', url, filename, requestId, options }, window.location.origin);
       return true;
     }
     return false;
   }
 
-  function loadObjectInSigma(downloadURL, filename) {
+  function loadObjectInSigma(downloadURL, filename, options = null) {
     downloadURL = safeResultUrl(downloadURL);
     const requestId = ++lastSigmaRequestId;
-    const sent = _sendToSigma(downloadURL, filename, requestId);
-    if (!sent) {
-      pendingSigmaModel = { url: downloadURL, filename, requestId };
-    }
+    return new Promise((resolve, reject) => {
+      const timeoutId = window.setTimeout(() => {
+        pendingSigmaLoadResolvers.delete(requestId);
+        reject(new Error(`Timed out loading ${filename} in Sigma`));
+      }, 45000);
+      pendingSigmaLoadResolvers.set(requestId, {
+        resolve: () => { window.clearTimeout(timeoutId); resolve(); },
+        reject: (error) => { window.clearTimeout(timeoutId); reject(error); },
+      });
+
+      const sent = _sendToSigma(downloadURL, filename, requestId, options);
+      if (!sent) {
+        pendingSigmaModels.push({ url: downloadURL, filename, requestId, options });
+      }
+    });
   }
 
   function findConvertedOutput(blendFilename, objectNames) {
@@ -1509,7 +1622,7 @@ function initializeSimulation() {
       const url = await getDownloadURL(glbRef);
       console.info('[objects] loading cached conversion:', { blendFilename, glbFilename });
       sigmaBtn.click();
-      loadObjectInSigma(url, glbFilename);
+      await loadObjectInSigma(url, glbFilename);
       li.title = `Loaded conversion: ${glbFilename}`;
     } finally {
       li.dataset.loading = '0';
@@ -1588,6 +1701,7 @@ function initializeSimulation() {
     selectedObjectLi = null;
     objectsList.innerHTML = '<li class="empty-msg">Loading objects…</li>';
     availableBlendFiles.length = 0;
+    availableObjectFilenames.length = 0;
 
     try {
       const objectsRef = ref(storage, `users/${userEmail}/objects`);
@@ -1612,6 +1726,7 @@ function initializeSimulation() {
       }
 
       const objectNames = items.map(item => item.name);
+      availableObjectFilenames.push(...objectNames);
       const blendItems = items.filter(item => {
         const ext = item.name.split('.').pop().toLowerCase();
         return ext === 'blend' || ext === 'blend1';
@@ -1735,7 +1850,7 @@ function initializeSimulation() {
         addBlendToList(filename);
       } else {
         sigmaBtn.click();
-        loadObjectInSigma(downloadURL, filename);
+        await loadObjectInSigma(downloadURL, filename);
       }
       statusItem.remove();
       const objectsList = document.getElementById('objects-list');
