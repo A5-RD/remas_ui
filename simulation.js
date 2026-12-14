@@ -304,6 +304,7 @@ function initializeSimulation() {
     sigmaBtn.classList.add("selected");
     psiBtn.classList.remove("selected");
     showSigmaContainer();
+    void ensureObjectCatalogLoadedForPreset().then(() => applySelectedPresetToSigma());
   });
 
   function showPsiContainer() {
@@ -806,6 +807,18 @@ function initializeSimulation() {
       }
     }
 
+    if (!entries.some((entry) => entry.resolvedName === resolveSigmaAvatarFilename())) {
+      const avatarName = resolveSigmaAvatarFilename();
+      if (avatarName) entries.unshift({ requestedName: 'avatar', resolvedName: avatarName, transform: null });
+    }
+    const pianoName = availableObjectFilenames.find((name) => {
+      const lower = name.toLowerCase();
+      return RENDERABLE_EXTS.has((name.split('.').pop() || '').toLowerCase()) && lower.includes('piano');
+    });
+    if (pianoName && !entries.some((entry) => entry.resolvedName === pianoName)) {
+      entries.push({ requestedName: 'piano', resolvedName: pianoName, transform: null });
+    }
+
     const dedupedEntries = [];
     const seenNames = new Set();
     for (const entry of entries) {
@@ -815,17 +828,16 @@ function initializeSimulation() {
     }
     if (!dedupedEntries.length) return;
 
-    sigmaBtn.click();
+    showSigmaContainer();
     const basePath = `users/${userEmail}/objects/`;
     await Promise.all(dedupedEntries.map(async (entry) => {
       const objectRef = ref(storage, `${basePath}${entry.resolvedName}`);
       const downloadURL = await getDownloadURL(objectRef);
-      await loadObjectInSigma(downloadURL, entry.resolvedName, {
-        transform: entry.transform,
-        fitView: false,
-      });
+      await loadObjectInSigma(downloadURL, entry.resolvedName, entry.transform
+        ? { transform: entry.transform, fitView: false }
+        : { fitView: dedupedEntries.length === 1 });
     }));
-    setSimulationStatus(`Applied initial scene objects from preset "${preset.id}" to Sigma.`, 'info');
+    setSimulationStatus(`Loaded ${dedupedEntries.length} materialized Sigma object${dedupedEntries.length === 1 ? '' : 's'}${preset?.id ? ` from preset "${preset.id}"` : ''}.`, 'info');
   }
 
   async function ensureObjectCatalogLoadedForPreset() {
