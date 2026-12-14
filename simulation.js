@@ -337,6 +337,10 @@ function initializeSimulation() {
   const simulationRunProgress = document.getElementById('simulation-run-progress');
   const simulationRunElapsed = document.getElementById('simulation-run-elapsed');
   const simulationRunVideo = document.getElementById('simulation-run-video');
+  const rightPanelSimStatus = document.getElementById('right-panel-sim-status');
+  const rightPanelSimText = document.getElementById('right-panel-sim-text');
+  const rightPanelSimProgress = document.getElementById('right-panel-sim-progress');
+  const rightPanelSimElapsed = document.getElementById('right-panel-sim-elapsed');
   const simulationRunSubmit = document.getElementById('simulation-run-submit');
   const simulationRunPlay = document.getElementById('simulation-run-play');
   const simulationRunLive = document.getElementById('simulation-run-live');
@@ -366,10 +370,13 @@ function initializeSimulation() {
   function startSimulationProgress(session) {
     const started = Date.now();
     simulationRunProgress.hidden = false;
+    if (rightPanelSimProgress) rightPanelSimProgress.hidden = false;
     const update = () => {
       if (!isCurrentSession(session)) return;
       const seconds = Math.floor((Date.now() - started) / 1000);
-      simulationRunElapsed.textContent = `Elapsed ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+      const text = `Elapsed ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+      simulationRunElapsed.textContent = text;
+      if (rightPanelSimElapsed) rightPanelSimElapsed.textContent = text;
     };
     update();
     session.progressTimer = setInterval(update, 1000);
@@ -378,6 +385,7 @@ function initializeSimulation() {
   function stopSimulationProgress(session) {
     if (session?.progressTimer != null) clearInterval(session.progressTimer);
     simulationRunProgress.hidden = true;
+    if (rightPanelSimProgress) rightPanelSimProgress.hidden = true;
   }
 
   function beginSimulationSession() {
@@ -488,6 +496,14 @@ function initializeSimulation() {
     simulationRunStatus.style.background = palette.background;
     simulationRunStatus.style.borderColor = palette.border;
     simulationRunStatus.style.color = palette.color;
+
+    if (rightPanelSimText) rightPanelSimText.textContent = message;
+    if (rightPanelSimStatus) {
+      rightPanelSimStatus.style.background = palette.background;
+      rightPanelSimStatus.style.borderColor = palette.border;
+      rightPanelSimStatus.style.color = palette.color;
+      rightPanelSimStatus.dataset.tone = tone;
+    }
   }
 
   function fillSelectOptions(selectEl, values, placeholder) {
@@ -821,6 +837,7 @@ function initializeSimulation() {
     if (!user) { setSimulationStatus('User not authenticated.', 'error'); return; }
     const session = beginSimulationSession();
     if (!session) return;
+    simulationRunModal.style.display = 'none';
     startSimulationProgress(session);
     setSimulationStatus('Preparing simulation and checking your account…', 'info');
     const check = () => {
@@ -1515,6 +1532,11 @@ function initializeSimulation() {
     if (event.data?.type === 'sigma-load-ack') {
       sigmaReady = true;
       console.info('[sigma] load request acknowledged:', event.data);
+      const resolver = pendingSigmaLoadResolvers.get(event.data.requestId);
+      if (resolver) {
+        pendingSigmaLoadResolvers.delete(event.data.requestId);
+        resolver.resolve();
+      }
       return;
     }
 
