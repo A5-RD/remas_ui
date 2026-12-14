@@ -277,20 +277,15 @@
 
     renderPreviewClose.addEventListener('click', hideRenderPreview);
 
-    function centerAndScale(object) {
+    function frameCameraOnOrigin(object) {
       const box = new THREE.Box3().setFromObject(object);
-      const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
       const maxDim = Math.max(size.x, size.y, size.z);
       if (maxDim === 0) return;
-      const scale = 3 / maxDim;
-      object.scale.setScalar(scale);
-      // center horizontally, sit on grid
-      object.position.set(
-        -center.x * scale,
-        -box.min.y * scale,
-        -center.z * scale
-      );
+      const dist = Math.max(4, maxDim * 2.5);
+      camera.position.set(dist * 0.6, dist * 0.5, dist);
+      controls.target.set(0, 0, 0);
+      controls.update();
     }
 
     function addModelTag(name, object) {
@@ -459,7 +454,9 @@
         if (transform) {
           applyTransform(object, transform);
         } else {
-          centerAndScale(object);
+          object.position.set(0, 0, 0);
+          object.rotation.set(0, 0, 0);
+          object.scale.set(1, 1, 1);
         }
         object.userData.filename = filename;
         optimizeViewportMaterials(object);
@@ -473,14 +470,7 @@
         window.parent.postMessage({ type: 'sigma-model-loaded', requestId: options?.requestId ?? null, filename }, window.location.origin);
 
         if (fitView) {
-          // Frame camera on new model
-          const box = new THREE.Box3().setFromObject(object);
-          const center = box.getCenter(new THREE.Vector3());
-          const size = box.getSize(new THREE.Vector3());
-          const dist = Math.max(size.x, size.y, size.z) * 2.5;
-          camera.position.set(center.x + dist * 0.6, center.y + dist * 0.5, center.z + dist);
-          controls.target.copy(center);
-          controls.update();
+          frameCameraOnOrigin(object);
         }
         publishSceneState();
       };

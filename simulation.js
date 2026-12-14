@@ -715,6 +715,10 @@ function initializeSimulation() {
   function resolveSigmaObjectFilename(sceneObjectName) {
     const desired = String(sceneObjectName || '').trim();
     if (!desired) return null;
+    if (desired.toLowerCase().includes('ava')) {
+      const preview = availableObjectFilenames.find((name) => name.toLowerCase() === 'ava_1.8_dress_preview.glb');
+      if (preview) return preview;
+    }
     if (availableObjectFilenames.includes(desired)) return desired;
 
     const exactCaseInsensitive = availableObjectFilenames.find((name) => name.toLowerCase() === desired.toLowerCase());
@@ -874,7 +878,7 @@ function initializeSimulation() {
       const downloadURL = await getDownloadURL(objectRef);
       await loadObjectInSigma(downloadURL, entry.resolvedName, entry.transform
         ? { transform: entry.transform, fitView: false }
-        : { fitView: dedupedEntries.length === 1 });
+        : { fitView: false });
     }));
     setSimulationStatus(`Loaded ${dedupedEntries.length} materialized Sigma object${dedupedEntries.length === 1 ? '' : 's'}${preset?.id ? ` from preset "${preset.id}"` : ''}.`, 'info');
   }
