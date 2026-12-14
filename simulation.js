@@ -1,10 +1,6 @@
 import { auth, storage, isLocal, onAuthStateChanged, ref, listAll, getBytes, getMetadata, uploadBytes, uploadBytesResumable, uploadString, getDownloadURL, deleteObject } from "./firebase-adapter.js";
 
 function initializeSimulation() {
-  function normalizeUserKey(raw) {
-    return String(raw || '').trim().toLowerCase();
-  }
-
   const simContainer = document.getElementById("simulation-container");
   const psiFrame = document.getElementById('psi-iframe');
   const connectionsControl = document.getElementById('show-connections');
@@ -54,10 +50,7 @@ function initializeSimulation() {
   let sceneConfigRequest = 0;
   let sceneConfigUid = null;
   let availableCameraPresets = [];
-  let availableObjectFilenames = [];
   let savedMemorySnapshot = null;
-  const INTERACTIVE_PREVIEW_ONLY = false;
-  const pendingSigmaLoadResolvers = new Map();
 
   function safeResultUrl(url) {
     if (isLocal && new URL(url, window.location.origin).origin !== window.location.origin) {
@@ -88,7 +81,6 @@ function initializeSimulation() {
   simContainer.style.display = "none";
 
   onAuthStateChanged(auth, user => {
-    window.dispatchEvent(new Event('remas-simulation-auth-resolved'));
     if (simulationSession && simulationSession.user !== user && sceneConfigUid === (user?.uid || null)) {
       stopSimulation();
     }
@@ -111,10 +103,9 @@ function initializeSimulation() {
     if (!user) {
       window.location.href = "index.html";
     } else {
-      const userKey = normalizeUserKey(user.email);
       simContainer.style.display = "flex";
-      loadUserFiles(userKey);
-      void loadObjectsList(userKey).then(() => applySelectedPresetToSigma());
+      loadUserFiles(user.email);
+      loadObjectsList(user.email);
     }
   });
   async function loadUserFiles(email) {
@@ -290,8 +281,8 @@ function initializeSimulation() {
 
 
   // PSI AND SIGMA
-  // Default view: Sigma shows the materialized 3D scene.
-  showSigmaContainer();
+  // Default view: Psi is selected
+  showPsiContainer();
 
   // Switch between Psi and Sigma tabs
   psiBtn.addEventListener("click", () => {
@@ -304,9 +295,6 @@ function initializeSimulation() {
     sigmaBtn.classList.add("selected");
     psiBtn.classList.remove("selected");
     showSigmaContainer();
-    if (!availableObjectFilenames.length) {
-      void ensureObjectCatalogLoadedForPreset().then(() => applySelectedPresetToSigma());
-    }
   });
 
   function showPsiContainer() {
@@ -326,10 +314,8 @@ function initializeSimulation() {
   const defaultSimulationBlendFilename = 'ava_1.8_dress_packed.blend';
   const defaultCameraPresetId = 'frame';
   let latestSigmaSceneState = [];
-  let latestSigmaCameraState = null;
   let sigmaSceneRequestId = 0;
   const pendingSigmaSceneResolvers = new Map();
-  const pendingSigmaCameraResolvers = new Map();
 
   const simulationRunModal = document.getElementById('simulation-run-modal');
   const simulationSceneSummary = document.getElementById('simulation-scene-summary');
@@ -349,12 +335,6 @@ function initializeSimulation() {
   const simulationRunProgress = document.getElementById('simulation-run-progress');
   const simulationRunElapsed = document.getElementById('simulation-run-elapsed');
   const simulationRunVideo = document.getElementById('simulation-run-video');
-  const rightPanelSimStatus = document.getElementById('right-panel-sim-status');
-  const rightPanelSimText = document.getElementById('right-panel-sim-text');
-  const rightPanelSimProgress = document.getElementById('right-panel-sim-progress');
-  const rightPanelSimElapsed = document.getElementById('right-panel-sim-elapsed');
-  const simulationInlinePlayback = document.getElementById('simulation-inline-playback');
-  const simulationInlineVideo = document.getElementById('simulation-inline-video');
   const simulationRunSubmit = document.getElementById('simulation-run-submit');
   const simulationRunPlay = document.getElementById('simulation-run-play');
   const simulationRunLive = document.getElementById('simulation-run-live');
@@ -366,15 +346,6 @@ function initializeSimulation() {
   let simulationSession = null;
   let simulationSessionToken = 0;
   let modalOpenToken = 0;
-
-  function clearVideoElement(videoEl) {
-    if (!videoEl) return;
-    videoEl.pause();
-    videoEl.onerror = null;
-    videoEl.removeAttribute('src');
-    videoEl.load();
-    videoEl.style.display = 'none';
-  }
 
   function setSimulationBusy(busy) {
     simulationRunSubmit.disabled = busy;
@@ -393,13 +364,10 @@ function initializeSimulation() {
   function startSimulationProgress(session) {
     const started = Date.now();
     simulationRunProgress.hidden = false;
-    if (rightPanelSimProgress) rightPanelSimProgress.hidden = false;
     const update = () => {
       if (!isCurrentSession(session)) return;
       const seconds = Math.floor((Date.now() - started) / 1000);
-      const elapsedText = `Elapsed ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-      simulationRunElapsed.textContent = elapsedText;
-      if (rightPanelSimElapsed) rightPanelSimElapsed.textContent = elapsedText;
+      simulationRunElapsed.textContent = `Elapsed ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
     };
     update();
     session.progressTimer = setInterval(update, 1000);
@@ -408,7 +376,6 @@ function initializeSimulation() {
   function stopSimulationProgress(session) {
     if (session?.progressTimer != null) clearInterval(session.progressTimer);
     simulationRunProgress.hidden = true;
-    if (rightPanelSimProgress) rightPanelSimProgress.hidden = true;
   }
 
   function beginSimulationSession() {
@@ -417,11 +384,12 @@ function initializeSimulation() {
     const session = { token: ++simulationSessionToken, controller: new AbortController(), user: auth.currentUser };
     simulationSession = session;
     setSimulationBusy(true);
-    clearVideoElement(simulationRunVideo);
-    clearVideoElement(simulationInlineVideo);
+    simulationRunVideo.pause();
+    simulationRunVideo.onerror = null;
+    simulationRunVideo.removeAttribute('src');
+    simulationRunVideo.load();
     simulationRunVideo.loop = false;
-    if (simulationInlineVideo) simulationInlineVideo.loop = false;
-    if (simulationInlinePlayback) simulationInlinePlayback.hidden = true;
+    simulationRunVideo.style.display = 'none';
     return session;
   }
 
@@ -436,20 +404,18 @@ function initializeSimulation() {
       clearTimeout(session.ackTimeout);
       document.getElementById('sigma-iframe')?.contentWindow?.postMessage({ type: 'live-stop', requestId: session.liveId }, window.location.origin);
     }
-    sendSigmaMessage({ type: 'hide-render-preview' });
     simulationRunModal.classList.remove('live-preview');
-    clearVideoElement(simulationRunVideo);
-    clearVideoElement(simulationInlineVideo);
-    if (simulationInlinePlayback) simulationInlinePlayback.hidden = true;
+    simulationRunVideo.pause();
+    simulationRunVideo.onerror = null;
+    simulationRunVideo.removeAttribute('src');
+    simulationRunVideo.load();
+    simulationRunVideo.style.display = 'none';
     setSimulationBusy(false);
     setSimulationStatus('Stopped in the browser. A server render already started may continue.', 'info');
   }
 
   function finishSimulationSession(session) {
     if (!isCurrentSession(session)) return;
-    if (session?.live && session.liveId) {
-      sendSigmaMessage({ type: 'live-stop', requestId: session.liveId });
-    }
     stopSimulationProgress(session);
     simulationSession = null;
     setSimulationBusy(false);
@@ -465,36 +431,15 @@ function initializeSimulation() {
     if (requireMemory && !/^[a-z]{5}[0-9]{5}\.json$/.test(memoryFilename)) {
       throw new Error('Enter a memory filename with five lowercase letters, five digits, and .json.');
     }
-    const chosenCameraPreset = String(simulationCameraPresetSelect.value || '').trim();
+    if (!simulationCameraPresetSelect.value || !availableCameraPresets.length) {
+      throw new Error('Load a scene configuration before starting a simulation.');
+    }
     return {
       memoryFilename,
       durationSeconds,
       armatureName: simulationArmatureInput.value.trim() || null,
-      cameraPreset: chosenCameraPreset || null,
+      cameraPreset: simulationCameraPresetSelect.value || defaultCameraPresetId,
     };
-  }
-
-  function isFiniteVec3(value) {
-    return Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
-  }
-
-  function sanitizeSigmaCamera(camera) {
-    if (!camera || typeof camera !== 'object') return null;
-    const projection = String(camera.projection || 'PERSP').toUpperCase();
-    if (!isFiniteVec3(camera.location) || !isFiniteVec3(camera.rotation_euler)) return null;
-    const sanitized = {
-      projection: projection === 'ORTHO' ? 'ORTHO' : 'PERSP',
-      location: camera.location.map(Number),
-      rotation_euler: camera.rotation_euler.map(Number),
-    };
-    if (sanitized.projection === 'ORTHO') {
-      const orthoScale = Number(camera.ortho_scale);
-      if (Number.isFinite(orthoScale) && orthoScale > 0) sanitized.ortho_scale = orthoScale;
-    } else {
-      const lens = Number(camera.lens);
-      sanitized.lens = Number.isFinite(lens) && lens > 0 ? lens : 42;
-    }
-    return sanitized;
   }
 
   async function readApiResponse(response, operation) {
@@ -541,26 +486,6 @@ function initializeSimulation() {
     simulationRunStatus.style.background = palette.background;
     simulationRunStatus.style.borderColor = palette.border;
     simulationRunStatus.style.color = palette.color;
-    if (rightPanelSimText) rightPanelSimText.textContent = message;
-    if (rightPanelSimStatus) rightPanelSimStatus.dataset.tone = tone;
-  }
-
-  function formatTimingBreakdown(timings) {
-    if (!timings || typeof timings !== 'object') return '';
-    const planning = Number(timings.planning_seconds);
-    const blender = Number(timings.blender_seconds);
-    const upload = Number(timings.upload_seconds);
-    const total = Number(timings.total_seconds);
-    const values = [planning, blender, upload, total];
-    if (!values.some(Number.isFinite)) return '';
-    const part = (label, value) => Number.isFinite(value) ? `${label} ${value.toFixed(2)}s` : null;
-    const parts = [
-      part('plan', planning),
-      part('render', blender),
-      part('upload', upload),
-      part('total', total),
-    ].filter(Boolean);
-    return parts.length ? ` (${parts.join(' • ')})` : '';
   }
 
   function fillSelectOptions(selectEl, values, placeholder) {
@@ -613,11 +538,8 @@ function initializeSimulation() {
             id: preset.id,
             label: preset.label,
             description: preset.description,
-        camera: preset.camera && typeof preset.camera === 'object' ? preset.camera : null,
-            initialScene: preset.initial_scene && typeof preset.initial_scene === 'object' ? preset.initial_scene : {},
           }));
       fillCameraPresetOptions(payload?.default || simulationCameraPresetSelect.value || defaultCameraPresetId);
-      await applySelectedPresetToSigma();
       sceneConfigStatus.textContent = payload.source === 'uploaded'
         ? 'Using your uploaded scene configuration for Blender renders.'
         : 'Using the default scene configuration.';
@@ -653,14 +575,6 @@ function initializeSimulation() {
     }
   });
 
-  simulationCameraPresetSelect?.addEventListener('change', async () => {
-    try {
-      await applySelectedPresetToSigma();
-    } catch (error) {
-      console.warn('[simulation] unable to apply selected camera preset', error);
-    }
-  });
-
   function getPreferredMemorySelection() {
     if (selectedFiles.size === 1) return [...selectedFiles][0];
     return availableMemoryFiles[0] || '';
@@ -692,226 +606,8 @@ function initializeSimulation() {
     simulationSceneSummary.textContent = `Ava uses ${defaultSimulationBlendFilename} plus ${objectCount} loaded scene object${objectCount === 1 ? '' : 's'}: ${preview}${suffix}.`;
   }
 
-  function getSelectedCameraPreset() {
-    const selected = String(simulationCameraPresetSelect?.value || '').trim();
-    return availableCameraPresets.find((preset) => preset.id === selected) || null;
-  }
-
-  function sanitizeInitialSceneTransform(transform) {
-    if (!transform || typeof transform !== 'object') return null;
-    const position = Array.isArray(transform.position) && transform.position.length === 3 && transform.position.every(Number.isFinite)
-      ? transform.position.map(Number)
-      : null;
-    const rotation = Array.isArray(transform.rotation) && transform.rotation.length === 3 && transform.rotation.every(Number.isFinite)
-      ? transform.rotation.map(Number)
-      : null;
-    const scale = Array.isArray(transform.scale) && transform.scale.length === 3 && transform.scale.every((value) => Number.isFinite(value) && value > 0)
-      ? transform.scale.map(Number)
-      : null;
-    if (!position || !rotation || !scale) return null;
-    return { position, rotation, scale };
-  }
-
-  function resolveSigmaObjectFilename(sceneObjectName) {
-    const desired = String(sceneObjectName || '').trim();
-    if (!desired) return null;
-    if (desired.toLowerCase().includes('ava')) {
-      const preview = availableObjectFilenames.find((name) => name.toLowerCase() === 'ava_1.8_dress_preview.glb');
-      if (preview) return preview;
-    }
-    if (availableObjectFilenames.includes(desired)) return desired;
-
-    const exactCaseInsensitive = availableObjectFilenames.find((name) => name.toLowerCase() === desired.toLowerCase());
-    if (exactCaseInsensitive) return exactCaseInsensitive;
-
-    if (/\.(blend|blend1)$/i.test(desired)) {
-      const converted = findConvertedOutput(desired, availableObjectFilenames);
-      if (converted) return converted;
-    }
-
-    const desiredLower = desired.toLowerCase();
-    const renderable = availableObjectFilenames.filter((name) => {
-      const ext = (name.split('.').pop() || '').toLowerCase();
-      return RENDERABLE_EXTS.has(ext);
-    });
-
-    const normalizeStem = (value) => value
-      .toLowerCase()
-      .replace(/\.[^.]+$/, '')
-      .replace(/_[0-9a-f]{8,}$/i, '')
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '');
-
-    const desiredStem = normalizeStem(desiredLower);
-    const stemMatch = renderable.find((name) => normalizeStem(name) === desiredStem);
-    if (stemMatch) return stemMatch;
-
-    const fuzzyContains = renderable.find((name) => {
-      const stem = normalizeStem(name);
-      return desiredStem && (stem.includes(desiredStem) || desiredStem.includes(stem));
-    });
-    if (fuzzyContains) return fuzzyContains;
-
-    if (desiredLower.includes('grand_piano') || desiredLower.includes('piano')) {
-      const pianoMatch = renderable.find((name) => name.toLowerCase().includes('piano'));
-      if (pianoMatch) return pianoMatch;
-    }
-    return null;
-  }
-
-  function resolveSigmaAvatarFilename() {
-    const renderable = availableObjectFilenames.filter((name) => {
-      const ext = (name.split('.').pop() || '').toLowerCase();
-      return RENDERABLE_EXTS.has(ext);
-    });
-    if (!renderable.length) return null;
-
-    const preferred = [
-      'ava_1.8_dress_preview.glb',
-      'ava_1.8_dress_packed.glb',
-      'ava_1.8_dress_packed.gltf',
-      'ava_1_8_dress_packed.glb',
-    ];
-    for (const candidate of preferred) {
-      const exact = renderable.find((name) => name.toLowerCase() === candidate.toLowerCase());
-      if (exact) return exact;
-    }
-
-    const convertedDefault = findConvertedOutput(defaultSimulationBlendFilename, availableObjectFilenames);
-    if (convertedDefault) return convertedDefault;
-
-    return renderable.find((name) => name.toLowerCase().includes('ava')) || null;
-  }
-
-  let sigmaScenePreparationPromise = null;
-
-  function waitForSigmaReady() {
-    if (sigmaReady) return Promise.resolve();
-    return Promise.race([
-      sigmaReadyPromise,
-      new Promise((_, reject) => window.setTimeout(
-        () => reject(new Error('Timed out waiting for Sigma to initialize')),
-        15000,
-      )),
-    ]);
-  }
-
-  function setSigmaCameraAndWait(camera) {
-    if (!camera) return Promise.resolve();
-    return waitForSigmaReady().then(() => {
-      const requestId = `camera-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      return new Promise((resolve, reject) => {
-        const timeoutId = window.setTimeout(() => {
-          pendingSigmaCameraResolvers.delete(requestId);
-          reject(new Error('Timed out waiting for Sigma to apply the camera'));
-        }, 10000);
-        pendingSigmaCameraResolvers.set(requestId, (payload) => {
-          window.clearTimeout(timeoutId);
-          if (payload?.error) reject(new Error(payload.error));
-          else resolve();
-        });
-        if (!sendSigmaMessage({ type: 'set-camera', camera, requestId })) {
-          window.clearTimeout(timeoutId);
-          pendingSigmaCameraResolvers.delete(requestId);
-          reject(new Error('Sigma is unavailable while applying the camera'));
-        }
-      });
-    });
-  }
-
-  async function applySelectedPresetToSigmaInternal() {
-    const userEmail = normalizeUserKey(auth.currentUser?.email);
-    const preset = getSelectedCameraPreset();
-    await waitForSigmaReady();
-    await setSigmaCameraAndWait(preset?.camera);
-    if (!userEmail || !availableObjectFilenames.length) return;
-    const initialScene = preset?.initialScene;
-    const objectMap = initialScene && typeof initialScene === 'object' && initialScene.objects && typeof initialScene.objects === 'object'
-      ? initialScene.objects
-      : null;
-    const avatarTransform = sanitizeInitialSceneTransform(initialScene?.avatar);
-
-    const entries = Object.entries(objectMap || {})
-      .map(([name, transform]) => ({
-        requestedName: name,
-        resolvedName: resolveSigmaObjectFilename(name),
-        transform: sanitizeInitialSceneTransform(transform),
-      }))
-      .filter((entry) => entry.resolvedName && entry.transform);
-
-    if (avatarTransform) {
-      const avatarName = resolveSigmaAvatarFilename();
-      if (avatarName) {
-        entries.unshift({
-          requestedName: 'avatar',
-          resolvedName: avatarName,
-          transform: avatarTransform,
-        });
-      }
-    }
-
-    if (!entries.some((entry) => entry.resolvedName === resolveSigmaAvatarFilename())) {
-      const avatarName = resolveSigmaAvatarFilename();
-      if (avatarName) entries.unshift({ requestedName: 'avatar', resolvedName: avatarName, transform: null });
-    }
-    const pianoName = availableObjectFilenames.find((name) => {
-      const lower = name.toLowerCase();
-      return RENDERABLE_EXTS.has((name.split('.').pop() || '').toLowerCase()) && lower.includes('piano');
-    });
-    if (pianoName && !entries.some((entry) => entry.resolvedName === pianoName)) {
-      entries.push({ requestedName: 'piano', resolvedName: pianoName, transform: null });
-    }
-
-    const dedupedEntries = [];
-    const seenNames = new Set();
-    for (const entry of entries) {
-      if (seenNames.has(entry.resolvedName)) continue;
-      seenNames.add(entry.resolvedName);
-      dedupedEntries.push(entry);
-    }
-    if (!dedupedEntries.length) return;
-
-    showSigmaContainer();
-    const basePath = `users/${userEmail}/objects/`;
-    await Promise.all(dedupedEntries.map(async (entry) => {
-      const objectRef = ref(storage, `${basePath}${entry.resolvedName}`);
-      const downloadURL = await getDownloadURL(objectRef);
-      await loadObjectInSigma(downloadURL, entry.resolvedName, entry.transform
-        ? { transform: entry.transform, fitView: false }
-        : { fitView: false });
-    }));
-    setSimulationStatus(`Loaded ${dedupedEntries.length} materialized Sigma object${dedupedEntries.length === 1 ? '' : 's'}${preset?.id ? ` from preset "${preset.id}"` : ''}.`, 'info');
-  }
-
-  function applySelectedPresetToSigma() {
-    if (sigmaScenePreparationPromise) return sigmaScenePreparationPromise;
-    sigmaScenePreparationPromise = applySelectedPresetToSigmaInternal().finally(() => {
-      sigmaScenePreparationPromise = null;
-    });
-    return sigmaScenePreparationPromise;
-  }
-
-  function mapSigmaPreviewObjectsToBlenderObjects(sceneObjects) {
-    return sceneObjects.map((object) => {
-      if (object?.filename !== 'ava_1.8_dress_preview.glb') return object;
-      return { ...object, filename: 'ava_1.8_dress_packed.blend' };
-    });
-  }
-
-  async function ensureObjectCatalogLoadedForPreset() {
-    if (availableObjectFilenames.length) return;
-    const userEmail = normalizeUserKey(auth.currentUser?.email);
-    if (!userEmail) return;
-    await loadObjectsList(userEmail);
-  }
-
   function closeSimulationRunModal() {
     stopSimulation();
-    simulationRunModal.style.display = 'none';
-  }
-
-  function hideSimulationRunModalForActiveRun() {
-    if (!simulationRunModal) return;
     simulationRunModal.style.display = 'none';
   }
 
@@ -936,16 +632,8 @@ function initializeSimulation() {
       const snapshot = response.status !== 404 ? validateSnapshot(await readApiResponse(response, 'Memory snapshot lookup')) : null;
       if (auth.currentUser !== user || openToken !== modalOpenToken || simulationSession) return;
       savedMemorySnapshot = snapshot;
-      if (savedMemorySnapshot) {
-        snapshotStatus.textContent = `Saved starting snapshot: ${savedMemorySnapshot.filenames.length} memories. Choose a ZIP to replace it.`;
-        zipRequirement.textContent = '(optional replacement)';
-      } else if (availableMemoryFiles.length) {
-        snapshotStatus.textContent = `No saved snapshot. Play can use current Maps (${availableMemoryFiles.length}). Choose a ZIP to replace them.`;
-        zipRequirement.textContent = '(optional)';
-      } else {
-        snapshotStatus.textContent = 'A memory ZIP is required when no Maps are available.';
-        zipRequirement.textContent = '(required)';
-      }
+      snapshotStatus.textContent = savedMemorySnapshot ? `Saved starting snapshot: ${savedMemorySnapshot.filenames.length} memories. Choose a ZIP to replace it.` : 'A memory ZIP is required for the first run.';
+      zipRequirement.textContent = savedMemorySnapshot ? '(optional replacement)' : '(required)';
     } catch (error) {
       if (auth.currentUser !== user || openToken !== modalOpenToken || simulationSession) return;
       snapshotStatus.textContent = `Unable to load saved snapshot: ${error.message}`;
@@ -953,19 +641,18 @@ function initializeSimulation() {
     }
     await loadCameraPresets();
     if (openToken !== modalOpenToken || simulationSession) return;
-    const sigmaState = await requestSigmaSceneState().catch((error) => {
+    const sceneState = await requestSigmaSceneState().catch((error) => {
       console.warn('[simulation] unable to fetch Sigma scene state before opening modal', error);
-      return { sceneObjects: latestSigmaSceneState, camera: latestSigmaCameraState };
+      return latestSigmaSceneState;
     });
     if (openToken !== modalOpenToken || simulationSession) return;
-    latestSigmaSceneState = Array.isArray(sigmaState?.sceneObjects) ? sigmaState.sceneObjects : [];
-    latestSigmaCameraState = sanitizeSigmaCamera(sigmaState?.camera) || latestSigmaCameraState;
+    latestSigmaSceneState = sceneState;
     updateSimulationSceneSummary(latestSigmaSceneState);
   }
 
   async function requestSigmaSceneState() {
     const sigmaFrame = document.getElementById('sigma-iframe');
-    if (!sigmaFrame?.contentWindow) return { sceneObjects: [], camera: null };
+    if (!sigmaFrame?.contentWindow) return [];
 
     const requestId = `scene-${++sigmaSceneRequestId}-${Date.now()}`;
     return new Promise((resolve, reject) => {
@@ -974,9 +661,9 @@ function initializeSimulation() {
         reject(new Error('Timed out waiting for Sigma scene state'));
       }, 2000);
 
-      pendingSigmaSceneResolvers.set(requestId, (payload) => {
+      pendingSigmaSceneResolvers.set(requestId, (sceneObjects) => {
         window.clearTimeout(timeoutId);
-        resolve(payload || { sceneObjects: [], camera: null });
+        resolve(sceneObjects);
       });
 
       sigmaFrame.contentWindow.postMessage({ type: 'get-scene-state', requestId }, window.location.origin);
@@ -1046,18 +733,10 @@ function initializeSimulation() {
   }
 
   async function runAvaSimulation() {
-    let runSettings;
-    try {
-      runSettings = readSimulationSettings(true);
-    } catch (error) {
-      setSimulationStatus(error.message, 'error');
-      return;
-    }
     const user = auth.currentUser;
     if (!user) { setSimulationStatus('User not authenticated.', 'error'); return; }
     const session = beginSimulationSession();
     if (!session) return;
-    hideSimulationRunModalForActiveRun();
     startSimulationProgress(session);
     setSimulationStatus('Preparing simulation and checking your account…', 'info');
     const check = () => {
@@ -1079,21 +758,15 @@ function initializeSimulation() {
         if (snapshotResponse.status === 404) {
           check();
           savedMemorySnapshot = null;
-          const localCount = availableMemoryFiles.length;
-          if (!localCount) {
-            snapshotStatus.textContent = 'No saved snapshot and no Maps are loaded. Upload a memory ZIP or add Maps first.';
-            zipRequirement.textContent = '(required)';
-            throw new Error('No saved snapshot and no Maps are loaded. Upload a memories ZIP or add Maps first.');
-          }
-          snapshotStatus.textContent = `No saved snapshot. Using currently loaded Maps (${localCount}).`;
-          zipRequirement.textContent = '(optional)';
-        } else {
-          const snapshot = validateSnapshot(await readApiResponse(snapshotResponse, 'Memory snapshot lookup'));
-          check();
-          savedMemorySnapshot = snapshot;
-          snapshotStatus.textContent = `Saved starting snapshot: ${snapshot.filenames.length} memories.`;
-          zipRequirement.textContent = '(optional replacement)';
+          snapshotStatus.textContent = 'A memory ZIP is required for the first run.';
+          zipRequirement.textContent = '(required)';
+          throw new Error('A memories ZIP is required for the first run.');
         }
+        const snapshot = validateSnapshot(await readApiResponse(snapshotResponse, 'Memory snapshot lookup'));
+        check();
+        savedMemorySnapshot = snapshot;
+        snapshotStatus.textContent = `Saved starting snapshot: ${snapshot.filenames.length} memories.`;
+        zipRequirement.textContent = '(optional replacement)';
       }
       let configResponse;
       if (configFile) {
@@ -1129,113 +802,47 @@ function initializeSimulation() {
         await loadUserFiles(user.email);
         psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
       }
-      const names = savedMemorySnapshot?.filenames?.slice()
-        || availableMemoryFiles.slice().sort((left, right) => left.localeCompare(right));
-      if (!names.length) throw new Error('No memories are available. Upload a ZIP or add Map files first.');
+      const names = savedMemorySnapshot.filenames;
       const settings = config.simulation || {};
-      const configuredStart = typeof settings.start_memory_filename === 'string' ? settings.start_memory_filename : '';
-      const selectedStart = runSettings.memoryFilename || names[0];
-      const startMemory = names.includes(selectedStart) ? selectedStart : (names.includes(configuredStart) ? configuredStart : names[0]);
-      if (!startMemory || !names.includes(startMemory)) throw new Error('Unable to determine a valid starting memory.');
-      const startMemorySource = startMemory === selectedStart
-        ? 'selection'
-        : (startMemory === configuredStart ? 'scene-config default' : 'first available memory');
+      const startMemory = settings.start_memory_filename || [...names].sort()[0];
+      if (!names.includes(startMemory)) throw new Error(`Starting memory ${startMemory} is not in the ZIP.`);
       const repeat = settings.duration_seconds === 'N/A';
-
-      showSigmaContainer();
-      sendSigmaMessage({ type: 'hide-render-preview' });
-      try {
-        await ensureObjectCatalogLoadedForPreset();
-        await applySelectedPresetToSigma();
-      } catch (error) {
-        setSimulationStatus(`Unable to prepare the Sigma scene: ${error.message}`, 'error');
-        throw error;
-      }
-
-      setSimulationStatus(`Preparing the scene for ${startMemory} (${startMemorySource})…`, 'info');
-      const sigmaState = await requestSigmaSceneState();
+      setSimulationStatus(`Preparing the scene for ${startMemory}…`, 'info');
+      const sceneState = await requestSigmaSceneState();
       check();
-      latestSigmaSceneState = Array.isArray(sigmaState?.sceneObjects) ? sigmaState.sceneObjects : [];
-      latestSigmaCameraState = sanitizeSigmaCamera(sigmaState?.camera) || latestSigmaCameraState;
+      latestSigmaSceneState = sceneState;
       updateSimulationSceneSummary(latestSigmaSceneState);
 
-      setSimulationStatus(`Starting with ${startMemory} (${startMemorySource}). Loading the materialized scene before the Blender render…`, 'info');
-      const simulationRequest = {
+      setSimulationStatus(`Starting with ${startMemory}. The server is preparing and rendering the video; this can take several minutes. Progress and remaining time are unavailable.`, 'info');
+      const response = await postSimulationJson(`/api/blender/simulate/${encodeURIComponent(defaultSimulationBlendFilename)}`, {
+        memory_snapshot_id: savedMemorySnapshot.memory_snapshot_id,
         start_memory_filename: startMemory,
-        memory_filename: startMemory,
         duration_seconds: repeat ? null : settings.duration_seconds,
-        camera_preset: runSettings.cameraPreset || config.default || null,
-        high_quality: true,
+        camera_preset: config.default,
         embodiment_mode: 'simulation',
-        scene_objects: mapSigmaPreviewObjectsToBlenderObjects(latestSigmaSceneState),
-      };
-      const sigmaCamera = sanitizeSigmaCamera(latestSigmaCameraState);
-      if (sigmaCamera) simulationRequest.camera = sigmaCamera;
-      if (savedMemorySnapshot?.memory_snapshot_id) simulationRequest.memory_snapshot_id = savedMemorySnapshot.memory_snapshot_id;
-
-      let livePreviewReady = false;
-      if (INTERACTIVE_PREVIEW_ONLY) try {
-        const liveRequestBody = {
-          start_memory_filename: startMemory,
-          duration_seconds: runSettings.durationSeconds,
-          fps: 12,
-          armature_name: runSettings.armatureName,
-          camera_preset: runSettings.cameraPreset || config.default || null,
-        };
-        let livePayloadResponse = await postSimulationJson('/playback/live-plan',
-          liveRequestBody, session, `${traceId}-live-plan`);
-        let livePayload;
-        try {
-          livePayload = await readApiResponse(livePayloadResponse, 'Live planning');
-        } catch (error) {
-          const message = String(error?.message || error);
-          if (!/\(404\)/.test(message)) throw error;
-          const fallbackResponse = await postSimulationJson('/playback/plan',
-            liveRequestBody, session, `${traceId}-plan-fallback`);
-          const fallbackPayload = await readApiResponse(fallbackResponse, 'Playback planning fallback');
-          livePayload = {
-            version: 1,
-            plan: fallbackPayload?.plan,
-          };
-        }
-        check();
-        if (livePayload?.version === 1 && livePayload?.plan) {
-          session.live = true;
-          session.liveId = `render-live-${session.token}-${Date.now()}`;
-          sendSigmaMessage({
-            type: 'live-plan',
-            requestId: session.liveId,
-            payload: livePayload,
-            approximateMappingConfirmed: true,
-          });
-          livePreviewReady = true;
-          setSimulationStatus('Interactive 3D preview started in Sigma. You can pan while rendering continues.', 'info');
-        }
-      } catch (error) {
-        console.warn('[simulation] live preview setup failed; continuing normal render', error);
-      }
-
-      if (INTERACTIVE_PREVIEW_ONLY && livePreviewReady) {
-        setSimulationStatus(`Starting memory: ${startMemory} (${startMemorySource}). Interactive solid preview is running in Sigma. Pan/zoom is enabled; no video render is generated in this mode.`, 'success');
-        session.live = false;
-        return;
-      }
-
-      const response = await postSimulationJson(`/api/blender/simulate/${encodeURIComponent(defaultSimulationBlendFilename)}`,
-        simulationRequest, session, traceId);
+        scene_objects: sceneState,
+      }, session, traceId);
       const payload = await readApiResponse(response, 'Simulation');
       check();
-      const timingText = formatTimingBreakdown(payload.timings);
-      if (timingText) {
-        console.info('[simulation] timing breakdown', { traceId, timings: payload.timings });
-      }
-      setSimulationStatus('Render finished. Opening video in Sigma…', 'info');
+      setSimulationStatus('Render finished. Preparing video playback…', 'info');
       const videoUrl = payload.url || await resolveStoragePathUrl(payload.storage_path);
       check();
-      sigmaBtn.click();
-      sendSigmaMessage({ type: 'show-render-preview', url: safeResultUrl(videoUrl) });
+      simulationRunVideo.src = safeResultUrl(videoUrl);
+      simulationRunVideo.loop = repeat;
+      simulationRunVideo.style.display = 'block';
+      simulationRunVideo.onerror = () => {
+        if (session.token !== simulationSessionToken || session.controller.signal.aborted || auth.currentUser !== user) return;
+        simulationRunStop.disabled = true;
+        setSimulationStatus('The rendered video could not be played.', 'error');
+      };
       const mode = repeat ? 'Repeating the same clip; this is not live streaming.' : 'Playing once.';
-      setSimulationStatus(`Starting memory: ${startMemory} (${startMemorySource}). Video is shown in Sigma only. ${mode}${timingText}`, 'success');
+      setSimulationStatus(`Starting memory: ${startMemory}. ${mode}`, 'success');
+      try { await simulationRunVideo.play(); }
+      catch (error) {
+        check();
+        if (error?.name !== 'NotAllowedError') throw error;
+        setSimulationStatus(`Autoplay was blocked; use the video controls. ${mode}`, 'info');
+      }
     } catch (error) {
       if (!isCurrentSession(session) || auth.currentUser !== user) return;
       console.error('[simulation] render failed', { traceId, error });
@@ -1243,14 +850,16 @@ function initializeSimulation() {
         snapshotStatus.textContent = `Unable to load saved snapshot: ${error?.message || error}`;
         zipRequirement.textContent = '(unknown)';
       }
-      clearVideoElement(simulationRunVideo);
-      clearVideoElement(simulationInlineVideo);
-      if (simulationInlinePlayback) simulationInlinePlayback.hidden = true;
+      simulationRunVideo.onerror = null;
+      simulationRunVideo.pause();
+      simulationRunVideo.removeAttribute('src');
+      simulationRunVideo.load();
+      simulationRunVideo.style.display = 'none';
       setSimulationStatus(`Render failed (${traceId}): ${error?.message || error}`, 'error');
     } finally {
       if (isCurrentSession(session) && auth.currentUser === user) {
         finishSimulationSession(session);
-        if (simulationInlineVideo?.style.display !== 'none' && !simulationInlineVideo?.error) simulationRunStop.disabled = false;
+        if (simulationRunVideo.style.display !== 'none' && !simulationRunVideo.error) simulationRunStop.disabled = false;
       }
     }
   }
@@ -1306,16 +915,14 @@ function initializeSimulation() {
     }
     const session = beginSimulationSession();
     if (!session) return;
-    hideSimulationRunModalForActiveRun();
     let segment = 0;
     let traceId = '';
     try {
       setSimulationStatus('Preparing scene for buffered playback…', 'info');
-      const sigmaState = await requestSigmaSceneState().catch(() => ({ sceneObjects: latestSigmaSceneState, camera: latestSigmaCameraState }));
+      const sceneState = await requestSigmaSceneState().catch(() => latestSigmaSceneState);
       if (!isCurrentSession(session)) return;
-      latestSigmaSceneState = Array.isArray(sigmaState?.sceneObjects) ? sigmaState.sceneObjects : [];
-      latestSigmaCameraState = sanitizeSigmaCamera(sigmaState?.camera) || latestSigmaCameraState;
-      updateSimulationSceneSummary(latestSigmaSceneState);
+      latestSigmaSceneState = sceneState;
+      updateSimulationSceneSummary(sceneState);
 
       while (isCurrentSession(session)) {
         segment += 1;
@@ -1336,22 +943,12 @@ function initializeSimulation() {
           duration_seconds: settings.durationSeconds,
           armature_name: settings.armatureName,
           camera_preset: settings.cameraPreset,
-          ...(sanitizeSigmaCamera(latestSigmaCameraState) ? { camera: sanitizeSigmaCamera(latestSigmaCameraState) } : {}),
           force_rerender: true,
           embodiment_mode: 'simulation',
-          scene_objects: mapSigmaPreviewObjectsToBlenderObjects(latestSigmaSceneState),
+          scene_objects: sceneState,
         }, session, traceId);
         const payload = await readApiResponse(renderResponse, 'Simulation');
         if (!isCurrentSession(session)) return;
-        const timingText = formatTimingBreakdown(payload.timings);
-        if (timingText) {
-          console.info('[simulation] buffered clip timing', {
-            traceId,
-            segment,
-            timings: payload.timings,
-          });
-          setSimulationStatus(`Clip ${segment} rendered${timingText}. Preparing playback…`, 'success');
-        }
         const videoUrl = payload.url || await resolveStoragePathUrl(payload.storage_path);
         if (!isCurrentSession(session)) return;
         simulationRunVideo.src = safeResultUrl(videoUrl);
@@ -1382,7 +979,7 @@ function initializeSimulation() {
     const filename = await getUniqueFilename(user);
     const text = await file.text();
     JSON.parse(text);
-    await uploadString(ref(storage, `users/${normalizeUserKey(user)}/memories/${filename}`), text, 'raw', { contentType: 'application/json' });
+    await uploadString(ref(storage, `users/${user}/memories/${filename}`), text, 'raw', { contentType: 'application/json' });
     return { filename };
   }
 
@@ -1437,7 +1034,7 @@ function initializeSimulation() {
 
 
   async function getExistingFilenames(user) {
-    const result = await listAll(ref(storage, `users/${normalizeUserKey(user)}/memories`));
+    const result = await listAll(ref(storage, `users/${user}/memories`));
     return result.items.map(item => item.name);
   }
 
@@ -1460,7 +1057,6 @@ function initializeSimulation() {
     try {
       const result = await uploadFile(user, file);
       await loadUserFiles(user);
-      psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
       alert("Uploaded successfully as " + result.filename);
     } catch (err) {
       console.error(err);
@@ -1781,13 +1377,9 @@ function initializeSimulation() {
   }
 
   // Queue for models waiting until sigma iframe is ready
-  const pendingSigmaModels = [];
+  let pendingSigmaModel = null;
   let sigmaReady = false;
   let lastSigmaRequestId = 0;
-  let resolveSigmaReady;
-  const sigmaReadyPromise = new Promise((resolve) => {
-    resolveSigmaReady = resolve;
-  });
 
   // currently selected object list item (for deletion)
   let selectedObjectLi = null;
@@ -1806,9 +1398,9 @@ function initializeSimulation() {
   }
 
   window.addEventListener('message', (event) => {
-    if (event.source === document.getElementById('psi-iframe')?.contentWindow &&
+    if (isLocal && event.source === document.getElementById('psi-iframe')?.contentWindow &&
         event.origin === window.location.origin && event.data?.type === 'local-memories-changed') {
-      if (auth.currentUser?.email) loadUserFiles(normalizeUserKey(auth.currentUser.email));
+      loadUserFiles(auth.currentUser.email);
       return;
     }
     if (event.source !== document.getElementById('sigma-iframe')?.contentWindow || event.origin !== window.location.origin) return;
@@ -1827,19 +1419,10 @@ function initializeSimulation() {
     }
     if (event.data?.type === 'sigma-ready') {
       sigmaReady = true;
-      resolveSigmaReady();
-      while (pendingSigmaModels.length) {
-        const { url, filename, requestId, options } = pendingSigmaModels.shift();
-        _sendToSigma(url, filename, requestId, options);
-      }
-      return;
-    }
-
-    if (event.data?.type === 'sigma-camera-applied') {
-      const resolver = pendingSigmaCameraResolvers.get(event.data.requestId);
-      if (resolver) {
-        pendingSigmaCameraResolvers.delete(event.data.requestId);
-        resolver(event.data);
+      if (pendingSigmaModel) {
+        const { url, filename, requestId } = pendingSigmaModel;
+        pendingSigmaModel = null;
+        _sendToSigma(url, filename, requestId);
       }
       return;
     }
@@ -1859,36 +1442,16 @@ function initializeSimulation() {
       return;
     }
 
-    if (event.data?.type === 'sigma-model-loaded') {
-      const resolver = pendingSigmaLoadResolvers.get(event.data.requestId);
-      if (resolver) {
-        pendingSigmaLoadResolvers.delete(event.data.requestId);
-        resolver.resolve();
-      }
-      return;
-    }
-
-    if (event.data?.type === 'sigma-model-error') {
-      const resolver = pendingSigmaLoadResolvers.get(event.data.requestId);
-      if (resolver) {
-        pendingSigmaLoadResolvers.delete(event.data.requestId);
-        resolver.reject(new Error(`Failed to load ${event.data.filename || 'Sigma model'}: ${event.data.detail || 'unknown error'}`));
-      }
-      return;
-    }
-
     if (event.data?.type === 'sigma-scene-state') {
       const requestId = event.data.requestId;
       const sceneObjects = Array.isArray(event.data.sceneObjects) ? event.data.sceneObjects : [];
-      const camera = sanitizeSigmaCamera(event.data.camera);
       latestSigmaSceneState = sceneObjects;
-      latestSigmaCameraState = camera;
       updateSimulationSceneSummary(sceneObjects);
 
       const resolver = pendingSigmaSceneResolvers.get(requestId);
       if (resolver) {
         pendingSigmaSceneResolvers.delete(requestId);
-        resolver({ sceneObjects, camera });
+        resolver(sceneObjects);
       }
     }
   });
@@ -1896,41 +1459,29 @@ function initializeSimulation() {
   const sigmaIframe = document.getElementById('sigma-iframe');
   sigmaIframe?.addEventListener('load', () => {
     sigmaReady = true;
-    resolveSigmaReady();
-    while (pendingSigmaModels.length) {
-      const { url, filename, requestId, options } = pendingSigmaModels.shift();
-      _sendToSigma(url, filename, requestId, options);
+    if (pendingSigmaModel) {
+      const { url, filename, requestId } = pendingSigmaModel;
+      pendingSigmaModel = null;
+      _sendToSigma(url, filename, requestId);
     }
   });
 
-  function sendSigmaMessage(message) {
+  function _sendToSigma(url, filename, requestId = 0) {
     const sigmaIframe = document.getElementById('sigma-iframe');
-    if (!sigmaIframe?.contentWindow) return false;
-    sigmaIframe.contentWindow.postMessage(message, window.location.origin);
-    return true;
+    if (sigmaIframe?.contentWindow) {
+      sigmaIframe.contentWindow.postMessage({ type: 'load-model', url, filename, requestId }, window.location.origin);
+      return true;
+    }
+    return false;
   }
 
-  function _sendToSigma(url, filename, requestId = 0, options = null) {
-    return sendSigmaMessage({ type: 'load-model', url, filename, requestId, options });
-  }
-
-  function loadObjectInSigma(downloadURL, filename, options = null) {
+  function loadObjectInSigma(downloadURL, filename) {
     downloadURL = safeResultUrl(downloadURL);
     const requestId = ++lastSigmaRequestId;
-    const loaded = new Promise((resolve, reject) => {
-      pendingSigmaLoadResolvers.set(requestId, { resolve, reject });
-      window.setTimeout(() => {
-        const resolver = pendingSigmaLoadResolvers.get(requestId);
-        if (!resolver) return;
-        pendingSigmaLoadResolvers.delete(requestId);
-        reject(new Error(`Timed out loading ${filename} in Sigma`));
-      }, 120000);
-    });
-    const sent = _sendToSigma(downloadURL, filename, requestId, options);
+    const sent = _sendToSigma(downloadURL, filename, requestId);
     if (!sent) {
-      pendingSigmaModels.push({ url: downloadURL, filename, requestId, options });
+      pendingSigmaModel = { url: downloadURL, filename, requestId };
     }
-    return loaded;
   }
 
   function findConvertedOutput(blendFilename, objectNames) {
@@ -1945,7 +1496,7 @@ function initializeSimulation() {
   async function loadCachedBlendOutput(li) {
     const blendFilename = li.dataset.filename;
     const glbFilename = li.dataset.convertedFilename;
-    const userEmail = normalizeUserKey(auth.currentUser?.email);
+    const userEmail = auth.currentUser?.email;
     if (!glbFilename || !userEmail) {
       throw new Error(`No cached GLB is available for ${blendFilename}`);
     }
@@ -2037,7 +1588,6 @@ function initializeSimulation() {
     selectedObjectLi = null;
     objectsList.innerHTML = '<li class="empty-msg">Loading objects…</li>';
     availableBlendFiles.length = 0;
-    availableObjectFilenames = [];
 
     try {
       const objectsRef = ref(storage, `users/${userEmail}/objects`);
@@ -2062,7 +1612,6 @@ function initializeSimulation() {
       }
 
       const objectNames = items.map(item => item.name);
-      availableObjectFilenames = objectNames.slice().sort((left, right) => left.localeCompare(right));
       const blendItems = items.filter(item => {
         const ext = item.name.split('.').pop().toLowerCase();
         return ext === 'blend' || ext === 'blend1';
@@ -2083,7 +1632,6 @@ function initializeSimulation() {
     } catch (err) {
       console.error('[objects] Error loading objects:', err);
       refreshSimulationRunOptions();
-      availableObjectFilenames = [];
       objectsList.innerHTML = `<li class="empty-msg">Error: ${err.code || err.message}</li>`;
     }
   }
@@ -2301,19 +1849,17 @@ function initializeSimulation() {
     const confirmDelete = confirm(`Are you sure you want to delete ${selectedFiles.size} file(s)?`);
     if (!confirmDelete) return;
 
-    const user = normalizeUserKey(auth.currentUser?.email);
+    const user = auth.currentUser?.email;
     if (!user) {
       alert("User not authenticated");
       return;
     }
 
     const filesToDelete = [...selectedFiles];
-    let deletedAny = false;
 
     for (const fileName of filesToDelete) {
       try {
-        await deleteObject(ref(storage, `users/${normalizeUserKey(user)}/memories/${fileName}`));
-        deletedAny = true;
+        await deleteObject(ref(storage, `users/${user}/memories/${fileName}`));
         const li = [...fileList.children].find(li => li.textContent === fileName);
         if (li) li.remove();
         selectedFiles.delete(fileName);
@@ -2322,7 +1868,6 @@ function initializeSimulation() {
         alert(`Error deleting ${fileName}`);
       }
     }
-    if (deletedAny) psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
   });
 
 
@@ -2471,11 +2016,10 @@ function initializeSimulation() {
     try {
       const data = JSON.parse(document.getElementById('json-textarea').value);
       if (!filename) throw new Error('Missing memory filename');
-      const user = normalizeUserKey(auth.currentUser?.email);
+      const user = auth.currentUser?.email;
       if (!user) throw new Error('User not authenticated');
-      await uploadString(ref(storage, `users/${normalizeUserKey(user)}/memories/${filename}`), JSON.stringify(data), 'raw', { contentType: 'application/json' });
+      await uploadString(ref(storage, `users/${user}/memories/${filename}`), JSON.stringify(data), 'raw', { contentType: 'application/json' });
       await loadUserFiles(user);
-      psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
       document.getElementById('json-editor').style.display = 'none';
     } catch(e) { alert('Save error'); console.error(e); }
   };
@@ -2509,9 +2053,5 @@ function initializeSimulation() {
 
 
 }
-function startSimulationUi() {
-  initializeSimulation();
-  window.dispatchEvent(new Event('remas-simulation-initialized'));
-}
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startSimulationUi, { once: true });
-else startSimulationUi();
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initializeSimulation, { once: true });
+else initializeSimulation();

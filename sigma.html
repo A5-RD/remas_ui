@@ -11,12 +11,11 @@
     #canvas-container { width: 100%; height: 100%; }
 
     #drop-hint {
-      display: none;
       position: absolute;
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-      color: rgba(255,255,255,0.75);
+      color: rgba(255,255,255,0.2);
       font-size: 16px;
       text-align: center;
       pointer-events: none;
@@ -57,16 +56,16 @@
 
     #status {
       position: absolute;
-      top: 10px;
+      bottom: 10px;
       left: 10px;
-      color: rgba(255,255,255,0.0);
+      color: rgba(255,255,255,0.4);
       font-family: monospace;
       font-size: 11px;
       pointer-events: none;
     }
 
     #loading-overlay {
-      display: none !important;
+      display: none;
       position: absolute;
       top: 50%;
       left: 50%;
@@ -80,63 +79,21 @@
       border: 1px solid #00d0ff44;
       pointer-events: none;
     }
-
-    #render-preview-wrap {
-      display: none;
-      position: absolute;
-      inset: 0;
-      z-index: 20;
-      background: #000;
-    }
-    #render-preview {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      background: #000;
-    }
-    #render-preview-close {
-      position: absolute;
-      top: 10px;
-      right: 12px;
-      z-index: 21;
-      border: 1px solid #666;
-      background: rgba(0,0,0,0.65);
-      color: #fff;
-      font-size: 16px;
-      line-height: 1;
-      padding: 6px 9px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-    #render-preview-close:hover {
-      border-color: #00d0ff;
-      color: #00d0ff;
-    }
   </style>
 </head>
 <body>
   <div id="canvas-container"></div>
-  <div id="render-preview-wrap" aria-live="polite">
-    <button id="render-preview-close" title="Close render preview" aria-label="Close render preview">×</button>
-    <video id="render-preview" playsinline></video>
-  </div>
-  <div id="drop-hint" aria-hidden="true"></div>
+  <div id="drop-hint">No 3D model loaded.<br>Upload a .glb, .gltf, or .obj file from the panel.</div>
   <div id="model-list"></div>
-  <div id="loading-overlay" aria-hidden="true"></div>
+  <div id="loading-overlay">Loading model...</div>
   <div id="status"></div>
-
-  <script>
-    window.addEventListener('error', () => {}, true);
-    window.addEventListener('unhandledrejection', () => {});
-  </script>
 
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-    import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-    import { createLivePreview } from './sigma-live.js?v=20261213c';
+    import { createLivePreview } from './sigma-live.js?v=20261109b';
 
     if (location.hostname === '127.0.0.1') {
       THREE.DefaultLoadingManager.setURLModifier(url => {
@@ -151,19 +108,16 @@
     // Scene
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x111111);
+    scene.fog = new THREE.Fog(0x111111, 30, 80);
 
     const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.01, 1000);
-    camera.position.set(9, 6, 9);
-    camera.lookAt(0, 0, 0);
+    camera.position.set(0, 2.5, 6);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    const RENDER_PIXEL_RATIO = 3;
-    renderer.setPixelRatio(RENDER_PIXEL_RATIO);
-    renderer.setSize(window.innerWidth, window.innerHeight, false);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.NoToneMapping;
-    renderer.info.autoReset = true;
-    renderer.shadowMap.enabled = false;
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     document.getElementById('canvas-container').appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -171,8 +125,6 @@
     controls.dampingFactor = 0.06;
     controls.minDistance = 0.5;
     controls.maxDistance = 100;
-    controls.target.set(0, 0, 0);
-    controls.update();
 
     // Lighting
     const ambient = new THREE.AmbientLight(0xffffff, 0.5);
@@ -180,63 +132,23 @@
 
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
     dirLight.position.set(6, 12, 8);
-    dirLight.castShadow = false;
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(2048, 2048);
     scene.add(dirLight);
 
     const fillLight = new THREE.DirectionalLight(0x8888ff, 0.4);
     fillLight.position.set(-5, 3, -5);
     scene.add(fillLight);
 
-    // Floor grid: uniform squares extending into distance.
-    const grid = new THREE.GridHelper(120, 120, 0x2d2d2d, 0x2d2d2d);
-    grid.material.transparent = true;
-    grid.material.opacity = 0.32;
-    grid.material.depthWrite = false;
+    // Floor grid
+    const grid = new THREE.GridHelper(40, 40, 0x333333, 0x222222);
     scene.add(grid);
 
-    // Thin centered grid-plane axes in neutral gray.
-    // In Three.js world space this is X and Z on the floor plane at y=0.
-    const axisLength = 100;
-    const axisLines = new THREE.Group();
-    axisLines.renderOrder = 10;
-    const axisMaterial = new THREE.LineBasicMaterial({
-      color: 0x7a7a7a,
-      depthTest: false,
-      depthWrite: false,
-      transparent: true,
-      opacity: 0.9,
-      toneMapped: false,
-    });
-    const addAxisLine = (start, end) => {
-      const geometry = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(...start),
-        new THREE.Vector3(...end),
-      ]);
-      const line = new THREE.Line(geometry, axisMaterial);
-      line.renderOrder = 10;
-      axisLines.add(line);
-    };
-    addAxisLine([-axisLength, 0, 0], [axisLength, 0, 0]); // X
-    addAxisLine([0, 0, -axisLength], [0, 0, axisLength]); // Y (grid plane)
-    scene.add(axisLines);
-
-    function resizeRenderer() {
-      const width = Math.max(1, document.documentElement.clientWidth || window.innerWidth);
-      const height = Math.max(1, document.documentElement.clientHeight || window.innerHeight);
-      camera.aspect = width / height;
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
-      renderer.setPixelRatio(RENDER_PIXEL_RATIO);
-      renderer.setSize(width, height, false);
-      console.info('[sigma] render target', {
-        cssWidth: width,
-        cssHeight: height,
-        pixelRatio: renderer.getPixelRatio(),
-        drawingBufferWidth: renderer.domElement.width,
-        drawingBufferHeight: renderer.domElement.height,
-      });
-    }
-    window.addEventListener('resize', resizeRenderer);
-    resizeRenderer();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
 
     function animate() {
       requestAnimationFrame(animate);
@@ -253,9 +165,6 @@
 
     // Model loading
     const gltfLoader = new GLTFLoader();
-    const dracoLoader = new DRACOLoader();
-    dracoLoader.setDecoderPath('./vendor/three/examples/jsm/libs/draco/');
-    gltfLoader.setDRACOLoader(dracoLoader);
     const objLoader = new OBJLoader();
 
     const loadedModels = new Map();
@@ -269,41 +178,26 @@
     const dropHint = document.getElementById('drop-hint');
     const statusEl = document.getElementById('status');
     const loadingOverlay = document.getElementById('loading-overlay');
-    const renderPreviewWrap = document.getElementById('render-preview-wrap');
-    const renderPreviewVideo = document.getElementById('render-preview');
-    const renderPreviewClose = document.getElementById('render-preview-close');
 
     function setStatus(msg) {
-      statusEl.textContent = '';
+      statusEl.textContent = msg;
+      if (msg) setTimeout(() => { if (statusEl.textContent === msg) statusEl.textContent = ''; }, 5000);
     }
 
-    function hideRenderPreview() {
-      renderPreviewVideo.pause();
-      renderPreviewVideo.removeAttribute('src');
-      renderPreviewVideo.load();
-      renderPreviewWrap.style.display = 'none';
-    }
-
-    function showRenderPreview(url) {
-      if (!url || typeof url !== 'string') return;
-      renderPreviewVideo.src = url;
-      renderPreviewWrap.style.display = 'block';
-      renderPreviewVideo.play().catch(() => {
-        /* autoplay may be blocked; controls are visible */
-      });
-    }
-
-    renderPreviewClose.addEventListener('click', hideRenderPreview);
-
-    function frameCameraOnOrigin(object) {
+    function centerAndScale(object) {
       const box = new THREE.Box3().setFromObject(object);
+      const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
       const maxDim = Math.max(size.x, size.y, size.z);
       if (maxDim === 0) return;
-      const dist = Math.max(4, maxDim * 2.5);
-      camera.position.set(dist * 0.6, dist * 0.5, dist);
-      controls.target.set(0, 0, 0);
-      controls.update();
+      const scale = 3 / maxDim;
+      object.scale.setScalar(scale);
+      // center horizontally, sit on grid
+      object.position.set(
+        -center.x * scale,
+        -box.min.y * scale,
+        -center.z * scale
+      );
     }
 
     function addModelTag(name, object) {
@@ -324,7 +218,7 @@
         scene.remove(object);
         loadedModels.delete(name);
         tag.remove();
-        if (loadedModels.size === 0) dropHint.style.display = 'none';
+        if (loadedModels.size === 0) dropHint.style.display = 'block';
         publishSceneState();
       });
 
@@ -347,116 +241,18 @@
       return [...loadedModels.entries()].map(([filename, object]) => serializeLoadedModel(filename, object));
     }
 
-    function serializeCameraState() {
-      const projection = camera.isOrthographicCamera ? 'ORTHO' : 'PERSP';
-      const base = {
-        projection,
-        location: [camera.position.x, camera.position.y, camera.position.z],
-        rotation_euler: [camera.rotation.x, camera.rotation.y, camera.rotation.z],
-      };
-      if (projection === 'ORTHO') {
-        const vertical = Math.max(0.001, Math.abs((camera.top ?? 1) - (camera.bottom ?? -1)) / Math.max(camera.zoom || 1, 0.001));
-        return { ...base, ortho_scale: vertical };
-      }
-      const fovRadians = (camera.fov || 50) * Math.PI / 180;
-      const lens = 24 / (2 * Math.tan(fovRadians / 2));
-      return { ...base, lens: Number.isFinite(lens) && lens > 0 ? lens : 42 };
-    }
-
-    function applyCameraState(cameraState) {
-      if (!cameraState || typeof cameraState !== 'object') return false;
-      const location = Array.isArray(cameraState.location) ? cameraState.location : null;
-      const rotation = Array.isArray(cameraState.rotation_euler) ? cameraState.rotation_euler : null;
-      if (!location || location.length !== 3 || !location.every(Number.isFinite)) return false;
-      if (!rotation || rotation.length !== 3 || !rotation.every(Number.isFinite)) return false;
-
-      camera.position.set(location[0], location[1], location[2]);
-      camera.rotation.set(rotation[0], rotation[1], rotation[2], 'XYZ');
-
-      const lens = Number(cameraState.lens);
-      if (Number.isFinite(lens) && lens > 0 && camera.setFocalLength) {
-        camera.setFocalLength(lens);
-      }
-
-      camera.updateProjectionMatrix();
-      controls.update();
-      return true;
-    }
-
     function publishSceneState(requestId = null) {
       window.parent.postMessage({
         type: 'sigma-scene-state',
         requestId,
         sceneObjects: getSceneState(),
-        camera: serializeCameraState(),
       }, window.location.origin);
     }
 
-    function sanitizeTransform(value) {
-      if (!value || typeof value !== 'object') return null;
-      const position = Array.isArray(value.position) && value.position.length === 3 && value.position.every(Number.isFinite)
-        ? value.position.map(Number)
-        : null;
-      const rotation = Array.isArray(value.rotation) && value.rotation.length === 3 && value.rotation.every(Number.isFinite)
-        ? value.rotation.map(Number)
-        : null;
-      const scale = Array.isArray(value.scale) && value.scale.length === 3 && value.scale.every((entry) => Number.isFinite(entry) && entry > 0)
-        ? value.scale.map(Number)
-        : null;
-      if (!position || !rotation || !scale) return null;
-      return { position, rotation, scale };
-    }
-
-    function applyTransform(object, transform) {
-      object.position.set(transform.position[0], transform.position[1], transform.position[2]);
-      object.rotation.set(transform.rotation[0], transform.rotation[1], transform.rotation[2]);
-      object.scale.set(transform.scale[0], transform.scale[1], transform.scale[2]);
-    }
-
-    function optimizeViewportMaterials(object) {
-      const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
-      let materialCount = 0;
-      let textureCount = 0;
-      const dressPalette = new Map([
-        ['shirt', 0x071044],
-        ['skirt', 0x071044],
-        ['belt', 0x020817],
-        ['sleeves', 0x071044],
-      ]);
-      object.traverse((node) => {
-        const materials = Array.isArray(node.material) ? node.material : [node.material];
-        for (const material of materials) {
-          if (!material) continue;
-          materialCount += 1;
-          const materialName = String(material.name || '').trim().toLowerCase();
-          if (dressPalette.has(materialName) && !material.map) {
-            material.color.setHex(dressPalette.get(materialName));
-            material.roughness = 0.5;
-            material.metalness = 0;
-          }
-          for (const value of Object.values(material)) {
-            if (!value || !value.isTexture) continue;
-            textureCount += 1;
-            value.anisotropy = maxAnisotropy;
-            value.needsUpdate = true;
-          }
-          material.needsUpdate = true;
-        }
-      });
-      console.info('[sigma] viewport materials', { materialCount, textureCount });
-      window.parent.postMessage({
-        type: 'sigma-material-diagnostics',
-        filename: object.userData?.filename || null,
-        materialCount,
-        textureCount,
-      }, window.location.origin);
-    }
-
-    function loadModelFromURL(url, filename, options = null) {
+    function loadModelFromURL(url, filename) {
       const ext = filename.split('.').pop().toLowerCase();
-      const transform = sanitizeTransform(options?.transform);
-      const fitView = options?.fitView !== false;
 
+      loadingOverlay.style.display = 'block';
       setStatus(`Loading ${filename}…`);
 
       const onLoad = (object) => {
@@ -468,42 +264,34 @@
             if (tag.dataset.filename === filename) tag.remove();
           }
         }
-        if (transform) {
-          applyTransform(object, transform);
-        } else {
-          object.position.set(0, 0, 0);
-          object.rotation.set(0, 0, 0);
-          object.scale.set(1, 1, 1);
-        }
-        object.userData.filename = filename;
-        optimizeViewportMaterials(object);
+        centerAndScale(object);
         scene.add(object);
         loadedModels.set(filename, object);
         addModelTag(filename, object);
         dropHint.style.display = 'none';
+        loadingOverlay.style.display = 'none';
         setStatus(`Loaded: ${filename}`);
         window.parent.postMessage({ type: 'sigma-status', level: 'info', message: `Loaded ${filename}` }, window.location.origin);
-        window.parent.postMessage({ type: 'sigma-model-loaded', requestId: options?.requestId ?? null, filename }, window.location.origin);
 
-        if (fitView) {
-          frameCameraOnOrigin(object);
-        }
+        // Frame camera on new model
+        const box = new THREE.Box3().setFromObject(object);
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        const dist = Math.max(size.x, size.y, size.z) * 2.5;
+        camera.position.set(center.x + dist * 0.6, center.y + dist * 0.5, center.z + dist);
+        controls.target.copy(center);
+        controls.update();
         publishSceneState();
       };
 
       const onError = (err) => {
         console.error('Model load error:', err);
+        loadingOverlay.style.display = 'none';
         setStatus(`Failed to load: ${filename}`);
         window.parent.postMessage({
           type: 'sigma-status',
           level: 'error',
           message: `Failed to load ${filename}`,
-          detail: err?.message || String(err),
-        }, window.location.origin);
-        window.parent.postMessage({
-          type: 'sigma-model-error',
-          requestId: options?.requestId ?? null,
-          filename,
           detail: err?.message || String(err),
         }, window.location.origin);
       };
@@ -513,6 +301,7 @@
       } else if (ext === 'obj') {
         objLoader.load(url, onLoad, undefined, onError);
       } else {
+        loadingOverlay.style.display = 'none';
         setStatus(`.${ext} not supported in browser. Upload .glb, .gltf, or .obj`);
         window.parent.postMessage({
           type: 'sigma-status',
@@ -547,42 +336,13 @@
         return;
       }
       if (event.data?.type === 'load-model') {
-        const { url, filename, requestId, options } = event.data;
+        const { url, filename, requestId } = event.data;
         window.parent.postMessage({
           type: 'sigma-load-ack',
           requestId: requestId ?? null,
           filename: filename ?? null,
         }, window.location.origin);
-        if (url && filename) loadModelFromURL(url, filename, { ...(options || {}), requestId });
-        return;
-      }
-
-      if (event.data?.type === 'set-camera') {
-        const ok = applyCameraState(event.data.camera || null);
-        if (ok) {
-          setStatus('Applied camera from simulation preset.');
-          window.parent.postMessage({
-            type: 'sigma-camera-applied',
-            requestId: event.data.requestId ?? null,
-          }, window.location.origin);
-          publishSceneState();
-        } else {
-          window.parent.postMessage({
-            type: 'sigma-camera-applied',
-            requestId: event.data.requestId ?? null,
-            error: 'Invalid camera state.',
-          }, window.location.origin);
-        }
-        return;
-      }
-
-      if (event.data?.type === 'show-render-preview') {
-        showRenderPreview(event.data.url);
-        return;
-      }
-
-      if (event.data?.type === 'hide-render-preview') {
-        hideRenderPreview();
+        if (url && filename) loadModelFromURL(url, filename);
         return;
       }
 
