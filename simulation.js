@@ -729,17 +729,17 @@ function initializeSimulation() {
 
   function resolvePresetObjectFilename(name) {
     if (!name || typeof name !== 'string') return null;
-    const exact = availableObjectFilenames.find((candidate) => candidate.toLowerCase() === name.toLowerCase());
-    if (exact) return exact;
     if (/\.(blend|blend1)$/i.test(name)) {
+      // Sigma cannot load .blend directly. Always resolve to a renderable derivative.
       return findConvertedOutput(name, availableObjectFilenames);
     }
-    return null;
+    const exact = availableObjectFilenames.find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+    return exact || null;
   }
 
   async function resolveRenderableObjectUrl(userEmail, requestedName) {
     const resolved = resolvePresetObjectFilename(requestedName);
-    if (resolved) {
+    if (resolved && RENDERABLE_EXTS.has((resolved.split('.').pop() || '').toLowerCase())) {
       const objectRef = ref(storage, `users/${userEmail}/objects/${resolved}`);
       return { filename: resolved, url: await getDownloadURL(objectRef) };
     }
@@ -1665,11 +1665,26 @@ function initializeSimulation() {
 
   function findConvertedOutput(blendFilename, objectNames) {
     const stem = blendFilename.replace(/\.(blend|blend1)$/i, '').toLowerCase();
-    const matches = objectNames.filter((name) => {
+    const renderable = objectNames.filter((name) => {
+      const ext = (name.split('.').pop() || '').toLowerCase();
+      return RENDERABLE_EXTS.has(ext);
+    });
+    const matches = renderable.filter((name) => {
       const lower = name.toLowerCase();
       return lower === `${stem}.glb` || (lower.startsWith(`${stem}_`) && lower.endsWith('.glb'));
     });
-    return matches.find(name => name.toLowerCase() === `${stem}.glb`) || matches.sort()[0] || null;
+    if (matches.length) {
+      return matches.find(name => name.toLowerCase() === `${stem}.glb`) || matches.sort()[0] || null;
+    }
+
+    // Fuzzy fallback for renamed conversions like "... (1)_hash.glb".
+    const norm = (value) => String(value || '').toLowerCase().replace(/\.(blend1?|glb|gltf|obj)$/i, '').replace(/[^a-z0-9]+/g, '');
+    const stemNorm = norm(stem);
+    const fuzzy = renderable.filter((name) => {
+      const n = norm(name);
+      return n.includes(stemNorm) || stemNorm.includes(n);
+    });
+    return fuzzy.sort()[0] || null;
   }
 
   async function loadCachedBlendOutput(li) {
