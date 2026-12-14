@@ -737,6 +737,30 @@ function initializeSimulation() {
     return exact || null;
   }
 
+  function resolvePresetAvatarFilename() {
+    const renderable = availableObjectFilenames.filter((name) => {
+      const ext = (name.split('.').pop() || '').toLowerCase();
+      return RENDERABLE_EXTS.has(ext);
+    });
+    if (!renderable.length) return null;
+
+    const preferred = [
+      'ava_1.8_dress_packed.glb',
+      'ava_1.8_dress_preview.glb',
+      'ava_1.8_dress_packed.gltf',
+      'ava_1_8_dress_packed.glb',
+    ];
+    for (const candidate of preferred) {
+      const exact = renderable.find((name) => name.toLowerCase() === candidate.toLowerCase());
+      if (exact) return exact;
+    }
+
+    const convertedDefault = findConvertedOutput(defaultSimulationBlendFilename, availableObjectFilenames);
+    if (convertedDefault) return convertedDefault;
+
+    return renderable.find((name) => name.toLowerCase().includes('ava')) || null;
+  }
+
   async function resolveRenderableObjectUrl(userEmail, requestedName) {
     const resolved = resolvePresetObjectFilename(requestedName);
     if (resolved && RENDERABLE_EXTS.has((resolved.split('.').pop() || '').toLowerCase())) {
@@ -770,13 +794,31 @@ function initializeSimulation() {
       .map(([name, transform]) => ({ name, transform: sanitizeInitialSceneTransform(transform) }))
       .filter((entry) => entry.transform);
 
-    if (!objectEntries.length) return;
+    const avatarTransform = sanitizeInitialSceneTransform(initialScene.avatar);
+    const avatarFilename = resolvePresetAvatarFilename();
+    if (avatarFilename) {
+      objectEntries.unshift({
+        name: avatarFilename,
+        transform: avatarTransform || { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      });
+    }
+
+    const dedupedEntries = [];
+    const seenNames = new Set();
+    for (const entry of objectEntries) {
+      const key = String(entry.name || '').toLowerCase();
+      if (!key || seenNames.has(key)) continue;
+      seenNames.add(key);
+      dedupedEntries.push(entry);
+    }
+
+    if (!dedupedEntries.length) return;
 
     sigmaBtn.click();
     await ensureObjectCatalogLoadedForPreset();
 
     const loaded = [];
-    for (const entry of objectEntries) {
+    for (const entry of dedupedEntries) {
       try {
         const resolved = await resolveRenderableObjectUrl(userEmail, entry.name);
         if (!resolved?.url || !resolved.filename) continue;
@@ -987,6 +1029,10 @@ function initializeSimulation() {
       try { await simulationRunVideo.play(); }
       catch (error) {
         check();
+        if (error?.name === 'AbortError') {
+          setSimulationStatus(`Video playback was interrupted by the browser. Use play to continue. ${mode}`, 'info');
+          return;
+        }
         if (error?.name !== 'NotAllowedError') throw error;
         setSimulationStatus(`Autoplay was blocked; use the video controls. ${mode}`, 'info');
       }

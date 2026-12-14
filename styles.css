@@ -356,6 +356,9 @@ body, html {
   border-radius: 4px;
   cursor: pointer;
   transition: background 0.3s;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #file-list li.selected {
@@ -532,6 +535,9 @@ body, html {
   cursor: pointer;
   transition: background 0.3s;
   position: relative;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #objects-list li:hover {
