@@ -197,9 +197,44 @@
     fillLight.position.set(-5, 3, -5);
     scene.add(fillLight);
 
-    // Floor grid
-    const grid = new THREE.GridHelper(40, 40, 0x333333, 0x222222);
-    scene.add(grid);
+    // Floor grid with distance fade (near -> mid -> far).
+    const gridLayers = [
+      { size: 20, divisions: 20, center: 0x383838, lines: 0x2a2a2a, opacity: 0.6 },
+      { size: 40, divisions: 40, center: 0x303030, lines: 0x222222, opacity: 0.32 },
+      { size: 80, divisions: 80, center: 0x242424, lines: 0x191919, opacity: 0.14 },
+    ];
+    const gridGroup = new THREE.Group();
+    for (const layer of gridLayers) {
+      const helper = new THREE.GridHelper(layer.size, layer.divisions, layer.center, layer.lines);
+      helper.material.transparent = true;
+      helper.material.opacity = layer.opacity;
+      helper.material.depthWrite = false;
+      gridGroup.add(helper);
+    }
+    scene.add(gridGroup);
+
+    // Thick centered grid-plane axes: X (red) and Y (green in UI terms).
+    // In Three.js world space this is X and Z on the floor plane at y=0.
+    const axisLength = 100;
+    const axisThickness = 0.06;
+    const axisLines = new THREE.Group();
+    axisLines.renderOrder = 10;
+    const axisMaterial = (color) => new THREE.MeshBasicMaterial({
+      color,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      opacity: 1,
+      toneMapped: false,
+    });
+    const addAxisStrip = (sizeX, sizeY, sizeZ, color) => {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(sizeX, sizeY, sizeZ), axisMaterial(color));
+      strip.renderOrder = 10;
+      axisLines.add(strip);
+    };
+    addAxisStrip(axisLength * 2, axisThickness, axisThickness, 0xff3030); // X
+    addAxisStrip(axisThickness, axisThickness, axisLength * 2, 0x30ff70); // Y (grid plane)
+    scene.add(axisLines);
 
     function resizeRenderer() {
       const width = Math.max(1, document.documentElement.clientWidth || window.innerWidth);
