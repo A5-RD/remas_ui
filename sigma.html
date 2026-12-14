@@ -547,7 +547,17 @@
         const ok = applyCameraState(event.data.camera || null);
         if (ok) {
           setStatus('Applied camera from simulation preset.');
+          window.parent.postMessage({
+            type: 'sigma-camera-applied',
+            requestId: event.data.requestId ?? null,
+          }, window.location.origin);
           publishSceneState();
+        } else {
+          window.parent.postMessage({
+            type: 'sigma-camera-applied',
+            requestId: event.data.requestId ?? null,
+            error: 'Invalid camera state.',
+          }, window.location.origin);
         }
         return;
       }

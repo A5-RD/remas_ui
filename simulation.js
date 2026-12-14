@@ -290,8 +290,8 @@ function initializeSimulation() {
 
 
   // PSI AND SIGMA
-  // Default view: Psi is selected
-  showPsiContainer();
+  // Default view: Sigma shows the materialized 3D scene.
+  showSigmaContainer();
 
   // Switch between Psi and Sigma tabs
   psiBtn.addEventListener("click", () => {
@@ -329,6 +329,7 @@ function initializeSimulation() {
   let latestSigmaCameraState = null;
   let sigmaSceneRequestId = 0;
   const pendingSigmaSceneResolvers = new Map();
+  const pendingSigmaCameraResolvers = new Map();
 
   const simulationRunModal = document.getElementById('simulation-run-modal');
   const simulationSceneSummary = document.getElementById('simulation-scene-summary');
@@ -777,12 +778,47 @@ function initializeSimulation() {
     return renderable.find((name) => name.toLowerCase().includes('ava')) || null;
   }
 
-  async function applySelectedPresetToSigma() {
+  let sigmaScenePreparationPromise = null;
+
+  function waitForSigmaReady() {
+    if (sigmaReady) return Promise.resolve();
+    return Promise.race([
+      sigmaReadyPromise,
+      new Promise((_, reject) => window.setTimeout(
+        () => reject(new Error('Timed out waiting for Sigma to initialize')),
+        15000,
+      )),
+    ]);
+  }
+
+  function setSigmaCameraAndWait(camera) {
+    if (!camera) return Promise.resolve();
+    return waitForSigmaReady().then(() => {
+      const requestId = `camera-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      return new Promise((resolve, reject) => {
+        const timeoutId = window.setTimeout(() => {
+          pendingSigmaCameraResolvers.delete(requestId);
+          reject(new Error('Timed out waiting for Sigma to apply the camera'));
+        }, 10000);
+        pendingSigmaCameraResolvers.set(requestId, (payload) => {
+          window.clearTimeout(timeoutId);
+          if (payload?.error) reject(new Error(payload.error));
+          else resolve();
+        });
+        if (!sendSigmaMessage({ type: 'set-camera', camera, requestId })) {
+          window.clearTimeout(timeoutId);
+          pendingSigmaCameraResolvers.delete(requestId);
+          reject(new Error('Sigma is unavailable while applying the camera'));
+        }
+      });
+    });
+  }
+
+  async function applySelectedPresetToSigmaInternal() {
     const userEmail = normalizeUserKey(auth.currentUser?.email);
     const preset = getSelectedCameraPreset();
-    if (preset?.camera) {
-      sendSigmaMessage({ type: 'set-camera', camera: preset.camera });
-    }
+    await waitForSigmaReady();
+    await setSigmaCameraAndWait(preset?.camera);
     if (!userEmail || !availableObjectFilenames.length) return;
     const initialScene = preset?.initialScene;
     const objectMap = initialScene && typeof initialScene === 'object' && initialScene.objects && typeof initialScene.objects === 'object'
@@ -840,6 +876,14 @@ function initializeSimulation() {
         : { fitView: dedupedEntries.length === 1 });
     }));
     setSimulationStatus(`Loaded ${dedupedEntries.length} materialized Sigma object${dedupedEntries.length === 1 ? '' : 's'}${preset?.id ? ` from preset "${preset.id}"` : ''}.`, 'info');
+  }
+
+  function applySelectedPresetToSigma() {
+    if (sigmaScenePreparationPromise) return sigmaScenePreparationPromise;
+    sigmaScenePreparationPromise = applySelectedPresetToSigmaInternal().finally(() => {
+      sigmaScenePreparationPromise = null;
+    });
+    return sigmaScenePreparationPromise;
   }
 
   async function ensureObjectCatalogLoadedForPreset() {
@@ -1086,13 +1130,14 @@ function initializeSimulation() {
         : (startMemory === configuredStart ? 'scene-config default' : 'first available memory');
       const repeat = settings.duration_seconds === 'N/A';
 
-      sigmaBtn.click();
+      showSigmaContainer();
       sendSigmaMessage({ type: 'hide-render-preview' });
       try {
         await ensureObjectCatalogLoadedForPreset();
         await applySelectedPresetToSigma();
       } catch (error) {
-        console.warn('[simulation] unable to apply preset objects to Sigma before render', error);
+        setSimulationStatus(`Unable to prepare the Sigma scene: ${error.message}`, 'error');
+        throw error;
       }
 
       setSimulationStatus(`Preparing the scene for ${startMemory} (${startMemorySource})…`, 'info');
@@ -1727,6 +1772,10 @@ function initializeSimulation() {
   const pendingSigmaModels = [];
   let sigmaReady = false;
   let lastSigmaRequestId = 0;
+  let resolveSigmaReady;
+  const sigmaReadyPromise = new Promise((resolve) => {
+    resolveSigmaReady = resolve;
+  });
 
   // currently selected object list item (for deletion)
   let selectedObjectLi = null;
@@ -1766,9 +1815,19 @@ function initializeSimulation() {
     }
     if (event.data?.type === 'sigma-ready') {
       sigmaReady = true;
+      resolveSigmaReady();
       while (pendingSigmaModels.length) {
         const { url, filename, requestId, options } = pendingSigmaModels.shift();
         _sendToSigma(url, filename, requestId, options);
+      }
+      return;
+    }
+
+    if (event.data?.type === 'sigma-camera-applied') {
+      const resolver = pendingSigmaCameraResolvers.get(event.data.requestId);
+      if (resolver) {
+        pendingSigmaCameraResolvers.delete(event.data.requestId);
+        resolver(event.data);
       }
       return;
     }
@@ -1816,6 +1875,7 @@ function initializeSimulation() {
   const sigmaIframe = document.getElementById('sigma-iframe');
   sigmaIframe?.addEventListener('load', () => {
     sigmaReady = true;
+    resolveSigmaReady();
     while (pendingSigmaModels.length) {
       const { url, filename, requestId, options } = pendingSigmaModels.shift();
       _sendToSigma(url, filename, requestId, options);
