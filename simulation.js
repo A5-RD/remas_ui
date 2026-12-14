@@ -114,7 +114,7 @@ function initializeSimulation() {
       const userKey = normalizeUserKey(user.email);
       simContainer.style.display = "flex";
       loadUserFiles(userKey);
-      loadObjectsList(userKey);
+      void loadObjectsList(userKey).then(() => applySelectedPresetToSigma());
     }
   });
   async function loadUserFiles(email) {
@@ -304,7 +304,9 @@ function initializeSimulation() {
     sigmaBtn.classList.add("selected");
     psiBtn.classList.remove("selected");
     showSigmaContainer();
-    void ensureObjectCatalogLoadedForPreset().then(() => applySelectedPresetToSigma());
+    if (!availableObjectFilenames.length) {
+      void ensureObjectCatalogLoadedForPreset().then(() => applySelectedPresetToSigma());
+    }
   });
 
   function showPsiContainer() {
@@ -1997,7 +1999,6 @@ function initializeSimulation() {
         const convertedFilename = findConvertedOutput(blendItem.name, objectNames);
         addBlendToList(blendItem.name, { convertedFilename });
       }
-      void applySelectedPresetToSigma();
     } catch (err) {
       console.error('[objects] Error loading objects:', err);
       refreshSimulationRunOptions();
