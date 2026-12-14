@@ -1,6 +1,10 @@
 import { auth, storage, isLocal, onAuthStateChanged, ref, listAll, getBytes, getMetadata, uploadBytes, uploadBytesResumable, uploadString, getDownloadURL, deleteObject } from "./firebase-adapter.js";
 
 function initializeSimulation() {
+  function normalizeUserKey(raw) {
+    return String(raw || '').trim().toLowerCase();
+  }
+
   const simContainer = document.getElementById("simulation-container");
   const psiFrame = document.getElementById('psi-iframe');
   const connectionsControl = document.getElementById('show-connections');
@@ -50,6 +54,7 @@ function initializeSimulation() {
   let sceneConfigRequest = 0;
   let sceneConfigUid = null;
   let availableCameraPresets = [];
+  let latestSceneConfigPayload = null;
   let savedMemorySnapshot = null;
 
   function safeResultUrl(url) {
@@ -105,7 +110,7 @@ function initializeSimulation() {
     } else {
       simContainer.style.display = "flex";
       loadUserFiles(user.email);
-      loadObjectsList(user.email);
+      loadObjectsList(normalizeUserKey(user.email));
     }
   });
   async function loadUserFiles(email) {
@@ -551,6 +556,7 @@ function initializeSimulation() {
       if (!response.ok) throw new Error(`Camera preset lookup failed (${response.status})`);
       const payload = await response.json();
       if (requestId !== sceneConfigRequest || auth.currentUser !== user) return;
+      latestSceneConfigPayload = payload;
       const presets = Array.isArray(payload?.presets) ? payload.presets : [];
       availableCameraPresets = presets.map((preset) => ({
             id: preset.id,
@@ -561,11 +567,14 @@ function initializeSimulation() {
       sceneConfigStatus.textContent = payload.source === 'uploaded'
         ? 'Using your uploaded scene configuration for Blender renders.'
         : 'Using the default scene configuration.';
+      return payload;
     } catch (error) {
       if (requestId !== sceneConfigRequest || auth.currentUser !== user) return;
+      latestSceneConfigPayload = null;
       availableCameraPresets = [];
       fillCameraPresetOptions('');
       sceneConfigStatus.textContent = `Could not load scene configuration: ${error.message}`;
+      return null;
     }
   }
 
@@ -585,7 +594,15 @@ function initializeSimulation() {
       });
       await readApiResponse(response, 'Scene configuration upload');
       if (auth.currentUser !== user) return;
-      await loadCameraPresets();
+      const payload = await loadCameraPresets();
+      if (auth.currentUser !== user) return;
+      const configPayload = payload || latestSceneConfigPayload;
+      if (configPayload) {
+        sceneConfigStatus.textContent = 'Scene configuration saved. Loading objects into Sigma…';
+        await applyScenePresetObjectsToSigma(configPayload);
+        if (auth.currentUser !== user) return;
+        sceneConfigStatus.textContent = 'Scene configuration saved and objects loaded in Sigma.';
+      }
     } catch (error) {
       if (auth.currentUser === user) sceneConfigStatus.textContent = error.message;
     } finally {
@@ -626,7 +643,7 @@ function initializeSimulation() {
 
   async function ensureObjectCatalogLoadedForPreset() {
     if (availableObjectFilenames.length) return;
-    const userEmail = auth.currentUser?.email;
+    const userEmail = normalizeUserKey(auth.currentUser?.email);
     if (!userEmail) return;
     await loadObjectsList(userEmail);
   }
@@ -739,9 +756,14 @@ function initializeSimulation() {
   }
 
   async function applyScenePresetObjectsToSigma(config) {
-    const userEmail = auth.currentUser?.email;
+    const userEmail = normalizeUserKey(auth.currentUser?.email);
     if (!userEmail || !config || typeof config !== 'object') return;
-    const presets = Array.isArray(config.presets) ? config.presets : [];
+
+    const presets = Array.isArray(config.presets)
+      ? config.presets
+      : (config.presets && typeof config.presets === 'object'
+          ? Object.entries(config.presets).map(([id, value]) => ({ id, ...(value || {}) }))
+          : []);
     const preset = presets.find((entry) => entry?.id === config.default) || presets[0];
     const initialScene = preset?.initial_scene && typeof preset.initial_scene === 'object' ? preset.initial_scene : {};
     const objectEntries = Object.entries(initialScene.objects || {})
@@ -767,6 +789,28 @@ function initializeSimulation() {
 
     if (loaded.length) {
       setSimulationStatus(`Loaded ${loaded.length} preset scene object${loaded.length === 1 ? '' : 's'} into Sigma.`, 'info');
+      return;
+    }
+
+    // Fallback for environments where preset resolution/conversion is unavailable.
+    const fallbackCandidates = availableObjectFilenames.filter((name) => {
+      const ext = (name.split('.').pop() || '').toLowerCase();
+      return RENDERABLE_EXTS.has(ext);
+    });
+    for (const filename of fallbackCandidates.slice(0, 3)) {
+      try {
+        const objectRef = ref(storage, `users/${userEmail}/objects/${filename}`);
+        const url = await getDownloadURL(objectRef);
+        await loadObjectInSigma(url, filename, { fitView: false });
+        loaded.push(filename);
+      } catch (error) {
+        console.warn('[simulation] fallback object load failed', { filename, error: error?.message || error });
+      }
+    }
+    if (loaded.length) {
+      setSimulationStatus(`Loaded ${loaded.length} scene object${loaded.length === 1 ? '' : 's'} into Sigma (fallback).`, 'info');
+    } else {
+      setSimulationStatus('Could not load scene objects into Sigma. Check object uploads and conversion availability.', 'error');
     }
   }
 
@@ -1099,7 +1143,7 @@ function initializeSimulation() {
     const userEmail = auth.currentUser?.email;
     if (!userEmail) return;
     loadUserFiles(userEmail);
-    loadObjectsList(userEmail);
+    loadObjectsList(normalizeUserKey(userEmail));
     loadCameraPresets();
     setSimulationStatus('Refreshing memories and .blend files…', 'info');
   });
@@ -1719,6 +1763,7 @@ function initializeSimulation() {
   }
 
   async function loadObjectsList(userEmail) {
+    userEmail = normalizeUserKey(userEmail);
     const objectsList = document.getElementById('objects-list');
     selectedObjectLi = null;
     objectsList.innerHTML = '<li class="empty-msg">Loading objects…</li>';
