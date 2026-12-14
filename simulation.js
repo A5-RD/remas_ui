@@ -56,7 +56,7 @@ function initializeSimulation() {
   let availableCameraPresets = [];
   let availableObjectFilenames = [];
   let savedMemorySnapshot = null;
-  const INTERACTIVE_PREVIEW_ONLY = true;
+  const INTERACTIVE_PREVIEW_ONLY = false;
   const pendingSigmaLoadResolvers = new Map();
 
   function safeResultUrl(url) {
@@ -613,7 +613,7 @@ function initializeSimulation() {
             initialScene: preset.initial_scene && typeof preset.initial_scene === 'object' ? preset.initial_scene : {},
           }));
       fillCameraPresetOptions(payload?.default || simulationCameraPresetSelect.value || defaultCameraPresetId);
-      void applySelectedPresetToSigma();
+      await applySelectedPresetToSigma();
       sceneConfigStatus.textContent = payload.source === 'uploaded'
         ? 'Using your uploaded scene configuration for Blender renders.'
         : 'Using the default scene configuration.';
@@ -649,8 +649,12 @@ function initializeSimulation() {
     }
   });
 
-  simulationCameraPresetSelect?.addEventListener('change', () => {
-    void applySelectedPresetToSigma();
+  simulationCameraPresetSelect?.addEventListener('change', async () => {
+    try {
+      await applySelectedPresetToSigma();
+    } catch (error) {
+      console.warn('[simulation] unable to apply selected camera preset', error);
+    }
   });
 
   function getPreferredMemorySelection() {
@@ -1084,13 +1088,13 @@ function initializeSimulation() {
       latestSigmaCameraState = sanitizeSigmaCamera(sigmaState?.camera) || latestSigmaCameraState;
       updateSimulationSceneSummary(latestSigmaSceneState);
 
-      setSimulationStatus(`Starting with ${startMemory} (${startMemorySource}). Running fast preview mode for quicker turnaround. Progress and remaining time are unavailable.`, 'info');
+      setSimulationStatus(`Starting with ${startMemory} (${startMemorySource}). Loading the materialized scene before the Blender render…`, 'info');
       const simulationRequest = {
         start_memory_filename: startMemory,
         memory_filename: startMemory,
         duration_seconds: repeat ? null : settings.duration_seconds,
         camera_preset: runSettings.cameraPreset || config.default || null,
-        high_quality: false,
+        high_quality: true,
         embodiment_mode: 'simulation',
         scene_objects: latestSigmaSceneState,
       };
@@ -1099,7 +1103,7 @@ function initializeSimulation() {
       if (savedMemorySnapshot?.memory_snapshot_id) simulationRequest.memory_snapshot_id = savedMemorySnapshot.memory_snapshot_id;
 
       let livePreviewReady = false;
-      try {
+      if (INTERACTIVE_PREVIEW_ONLY) try {
         const liveRequestBody = {
           start_memory_filename: startMemory,
           duration_seconds: runSettings.durationSeconds,

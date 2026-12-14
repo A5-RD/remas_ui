@@ -148,7 +148,7 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-     import { createLivePreview } from './sigma-live.js?v=20261213b';
+    import { createLivePreview } from './sigma-live.js?v=20261213c';
 
     if (location.hostname === '127.0.0.1') {
       THREE.DefaultLoadingManager.setURLModifier(url => {
@@ -167,11 +167,13 @@
     const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.01, 1000);
     camera.position.set(0, 2.5, 6);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const RENDER_PIXEL_RATIO = 3;
+    renderer.setPixelRatio(RENDER_PIXEL_RATIO);
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NoToneMapping;
+    renderer.info.autoReset = true;
     renderer.shadowMap.enabled = false;
     document.getElementById('canvas-container').appendChild(renderer.domElement);
 
@@ -198,11 +200,23 @@
     const grid = new THREE.GridHelper(40, 40, 0x333333, 0x222222);
     scene.add(grid);
 
-    window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
+    function resizeRenderer() {
+      const width = Math.max(1, document.documentElement.clientWidth || window.innerWidth);
+      const height = Math.max(1, document.documentElement.clientHeight || window.innerHeight);
+      camera.aspect = width / height;
       camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
+      renderer.setPixelRatio(RENDER_PIXEL_RATIO);
+      renderer.setSize(width, height, false);
+      console.info('[sigma] render target', {
+        cssWidth: width,
+        cssHeight: height,
+        pixelRatio: renderer.getPixelRatio(),
+        drawingBufferWidth: renderer.domElement.width,
+        drawingBufferHeight: renderer.domElement.height,
+      });
+    }
+    window.addEventListener('resize', resizeRenderer);
+    resizeRenderer();
 
     function animate() {
       requestAnimationFrame(animate);
@@ -382,6 +396,45 @@
       object.scale.set(transform.scale[0], transform.scale[1], transform.scale[2]);
     }
 
+    function optimizeViewportMaterials(object) {
+      const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+      let materialCount = 0;
+      let textureCount = 0;
+      const dressPalette = new Map([
+        ['shirt', 0x071044],
+        ['skirt', 0x071044],
+        ['belt', 0x020817],
+        ['sleeves', 0x071044],
+      ]);
+      object.traverse((node) => {
+        const materials = Array.isArray(node.material) ? node.material : [node.material];
+        for (const material of materials) {
+          if (!material) continue;
+          materialCount += 1;
+          const materialName = String(material.name || '').trim().toLowerCase();
+          if (dressPalette.has(materialName) && !material.map) {
+            material.color.setHex(dressPalette.get(materialName));
+            material.roughness = 0.5;
+            material.metalness = 0;
+          }
+          for (const value of Object.values(material)) {
+            if (!value || !value.isTexture) continue;
+            textureCount += 1;
+            value.anisotropy = maxAnisotropy;
+            value.needsUpdate = true;
+          }
+          material.needsUpdate = true;
+        }
+      });
+      console.info('[sigma] viewport materials', { materialCount, textureCount });
+      window.parent.postMessage({
+        type: 'sigma-material-diagnostics',
+        filename: object.userData?.filename || null,
+        materialCount,
+        textureCount,
+      }, window.location.origin);
+    }
+
     function loadModelFromURL(url, filename, options = null) {
       const ext = filename.split('.').pop().toLowerCase();
       const transform = sanitizeTransform(options?.transform);
@@ -404,6 +457,8 @@
         } else {
           centerAndScale(object);
         }
+        object.userData.filename = filename;
+        optimizeViewportMaterials(object);
         scene.add(object);
         loadedModels.set(filename, object);
         addModelTag(filename, object);
