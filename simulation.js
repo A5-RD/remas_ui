@@ -316,7 +316,7 @@ function initializeSimulation() {
 
   // API INTEGRATION
   const apiBase = isLocal ? window.location.origin : "https://remas-api-507506689237.us-central1.run.app";
-  const defaultSimulationBlendFilename = 'ava_1.8_dress_packed.blend';
+  const defaultSimulationBlendFilename = 'ava_belted_cloth_hair_texture.blend';
   const defaultCameraPresetId = 'frame';
   const availableObjectFilenames = [];
   let latestSigmaSceneState = [];

@@ -101,7 +101,7 @@ $('run-form').addEventListener('submit', async event => {
       scene_objects,
     };
     if (state.snapshot?.memory_snapshot_id) body.memory_snapshot_id = state.snapshot.memory_snapshot_id;
-    const result = await request('/api/blender/simulate/ava_1.8_dress_packed.blend', {
+    const result = await request('/api/blender/simulate/ava_belted_cloth_hair_texture.blend', {
       method:'POST', headers:{'Content-Type':'application/json'}, signal,
       body:JSON.stringify(body)
     });
