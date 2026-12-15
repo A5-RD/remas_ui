@@ -266,18 +266,40 @@
     }
 
     function applyTransform(object, transform) {
-      object.position.set(transform.position[0], transform.position[1], transform.position[2]);
-      object.rotation.set(transform.rotation[0], transform.rotation[1], transform.rotation[2]);
-      object.scale.set(transform.scale[0], transform.scale[1], transform.scale[2]);
+      // Presets are Blender Z-up, while glTF/Three use Y-up.
+      const axis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+      const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(...transform.rotation, 'ZYX'));
+      object.position.set(transform.position[0], transform.position[2], -transform.position[1]);
+      object.quaternion.copy(axis).multiply(rotation).multiply(axis.clone().invert());
+      object.scale.set(transform.scale[0], transform.scale[2], transform.scale[1]);
     }
 
-    function loadModelFromURL(url, filename, options = null) {
+    function applyReferenceCamera() {
+      camera.position.set(0, 2, 6.4466);
+      const axis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+      camera.quaternion.copy(axis).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(1.4708, 0, 0, 'ZYX')));
+      const direction = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+      controls.target.copy(camera.position).add(direction.multiplyScalar(6.4466));
+      camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(36 / (2 * 50 * camera.aspect)));
+      camera.updateProjectionMatrix();
+      controls.update();
+    }
+
+    function loadModelFromURL(url, filename, options = null, requestId = null) {
       const ext = filename.split('.').pop().toLowerCase();
 
       loadingOverlay.style.display = 'block';
       setStatus(`Loading ${filename}…`);
 
       const onLoad = (object) => {
+        if (options?.replaceScene) {
+          for (const model of loadedModels.values()) {
+            livePreview.modelRemoved(model);
+            scene.remove(model);
+          }
+          loadedModels.clear();
+          modelListEl.textContent = '';
+        }
         const previous = loadedModels.get(filename);
         if (previous) {
           livePreview.modelRemoved(previous);
@@ -307,7 +329,9 @@
           controls.target.copy(center);
           controls.update();
         }
+        if (options?.referenceCamera) applyReferenceCamera();
         publishSceneState();
+        window.parent.postMessage({ type: 'sigma-model-loaded', requestId, filename }, window.location.origin);
       };
 
       const onError = (err) => {
@@ -320,6 +344,8 @@
           message: `Failed to load ${filename}`,
           detail: err?.message || String(err),
         }, window.location.origin);
+        window.parent.postMessage({ type: 'sigma-model-error', requestId, filename,
+          detail: err?.message || String(err) }, window.location.origin);
       };
 
       if (ext === 'glb' || ext === 'gltf') {
@@ -368,7 +394,7 @@
           requestId: requestId ?? null,
           filename: filename ?? null,
         }, window.location.origin);
-        if (url && filename) loadModelFromURL(url, filename, options);
+        if (url && filename) loadModelFromURL(url, filename, options, requestId);
         return;
       }
 

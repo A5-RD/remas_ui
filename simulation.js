@@ -750,6 +750,20 @@ function initializeSimulation() {
     );
   }
 
+  const referencePreviewFilename = 'ava_piano_reference_frame1.glb';
+
+  function isReferenceScene(initialScene) {
+    const avatar = sanitizeInitialSceneTransform(initialScene?.avatar);
+    const piano = sanitizeInitialSceneTransform(initialScene?.objects?.['Grand_Piano_Full_rigged_rev_02_audio_static.blend']);
+    const equal = (actual, expected) => actual && actual.every((value, i) => Math.abs(value - expected[i]) < 0.00001);
+    const knownObjects = new Set(['grand_piano_full_rigged_rev_02_audio_static.blend',
+      'grand_piano_full_rigged_rev_02_audio_static.glb']);
+    return Object.keys(initialScene?.objects || {}).every((name) => knownObjects.has(name.toLowerCase())) &&
+      avatar && piano && equal(avatar.position, [0, 0, 0]) && equal(avatar.rotation, [0, 0, 0]) &&
+      equal(avatar.scale, [1, 1, 1]) && equal(piano.position, [1.85, 1.2, 0]) &&
+      equal(piano.rotation, [0, 0, -1.57]) && equal(piano.scale, [1.2, 1.2, 1.2]);
+  }
+
   function normalizeSceneFilename(name) {
     return String(name || '').trim().toLowerCase();
   }
@@ -786,7 +800,12 @@ function initializeSimulation() {
     const sigma = Array.isArray(sigmaSceneState)
       ? sigmaSceneState.filter((entry) => !isAvatarSceneObject(entry?.filename))
       : [];
-    const presetObjects = collectPresetSceneObjects(config);
+    const allPresetObjects = collectPresetSceneObjects(config);
+    // A blend and GLB of the same model are alternatives, not two instruments.
+    const blendStems = new Set(allPresetObjects.filter((entry) => /\.blend1?$/i.test(entry.filename))
+      .map((entry) => sceneFilenameStem(entry.filename)));
+    const presetObjects = allPresetObjects.filter((entry) => /\.blend1?$/i.test(entry.filename) ||
+      !blendStems.has(sceneFilenameStem(entry.filename)));
     if (!presetObjects.length) return sigma;
 
     const exact = new Map();
@@ -806,7 +825,7 @@ function initializeSimulation() {
       const stemKey = sceneFilenameStem(entry?.filename);
       const preset = exact.get(fileKey) || stem.get(stemKey);
       if (preset) {
-        merged.push({ ...entry, ...preset, filename: entry.filename || preset.filename });
+        merged.push({ ...entry, ...preset, filename: preset.filename });
         consumed.add(normalizeSceneFilename(preset.filename));
       } else {
         merged.push(entry);
@@ -885,6 +904,18 @@ function initializeSimulation() {
           : []);
     const preset = presets.find((entry) => entry?.id === config.default) || presets[0];
     const initialScene = preset?.initial_scene && typeof preset.initial_scene === 'object' ? preset.initial_scene : {};
+    await ensureObjectCatalogLoadedForPreset();
+    if (isReferenceScene(initialScene) && availableObjectFilenames.includes(referencePreviewFilename)) {
+      const objectRef = ref(storage, `users/${userEmail}/objects/${referencePreviewFilename}`);
+      const url = await getDownloadURL(objectRef);
+      sigmaBtn.click();
+      await loadObjectInSigma(url, referencePreviewFilename, {
+        transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        fitView: false, referenceCamera: true, replaceScene: true,
+      });
+      setSimulationStatus('Loaded the reference first-frame scene into Sigma.', 'info');
+      return;
+    }
     const objectEntries = Object.entries(initialScene.objects || {})
       .map(([name, transform]) => ({ name, transform: sanitizeInitialSceneTransform(transform) }))
       .filter((entry) => entry.transform);
@@ -917,7 +948,7 @@ function initializeSimulation() {
       try {
         const resolved = await resolveRenderableObjectUrl(userEmail, entry.name);
         if (!resolved?.url || !resolved.filename) continue;
-        await loadObjectInSigma(resolved.url, resolved.filename, { fitView: false });
+        await loadObjectInSigma(resolved.url, resolved.filename, { transform: entry.transform, fitView: false });
         loaded.push(resolved.filename);
       } catch (error) {
         console.warn('[simulation] skipped preset object load', { name: entry.name, error: error?.message || error });
@@ -1844,11 +1875,6 @@ function initializeSimulation() {
     if (event.data?.type === 'sigma-load-ack') {
       sigmaReady = true;
       console.info('[sigma] load request acknowledged:', event.data);
-      const resolver = pendingSigmaLoadResolvers.get(event.data.requestId);
-      if (resolver) {
-        pendingSigmaLoadResolvers.delete(event.data.requestId);
-        resolver.resolve();
-      }
       return;
     }
 
@@ -1918,7 +1944,7 @@ function initializeSimulation() {
       const timeoutId = window.setTimeout(() => {
         pendingSigmaLoadResolvers.delete(requestId);
         reject(new Error(`Timed out loading ${filename} in Sigma`));
-      }, 45000);
+      }, filename === referencePreviewFilename ? 180000 : 45000);
       pendingSigmaLoadResolvers.set(requestId, {
         resolve: () => { window.clearTimeout(timeoutId); resolve(); },
         reject: (error) => { window.clearTimeout(timeoutId); reject(error); },
