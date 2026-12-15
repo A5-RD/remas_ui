@@ -738,6 +738,18 @@ function initializeSimulation() {
     return { position, rotation, scale };
   }
 
+  function isAvatarSceneObject(filename) {
+    if (!filename || typeof filename !== 'string') return false;
+    const lower = filename.toLowerCase();
+    return (
+      lower.includes('ava')
+      || lower.includes('avatar')
+      || lower === 'ava_belted_cloth_hair_texture.glb'
+      || lower === 'ava_1.8_dress_packed.glb'
+      || lower === 'ava_1_8_dress_packed.glb'
+    );
+  }
+
   function resolvePresetObjectFilename(name) {
     if (!name || typeof name !== 'string') return null;
     if (/\.(blend|blend1)$/i.test(name)) {
@@ -1014,6 +1026,8 @@ function initializeSimulation() {
       latestSigmaSceneState = sceneState;
       updateSimulationSceneSummary(latestSigmaSceneState);
 
+      const simulationSceneObjects = sceneState.filter((entry) => !isAvatarSceneObject(entry?.filename));
+
       setSimulationStatus(`Starting with ${startMemory}. The server is preparing and rendering the video; this can take several minutes. Progress and remaining time are unavailable.`, 'info');
       const response = await postSimulationJson(`/api/blender/simulate/${encodeURIComponent(defaultSimulationBlendFilename)}`, {
         memory_snapshot_id: savedMemorySnapshot.memory_snapshot_id,
@@ -1021,7 +1035,7 @@ function initializeSimulation() {
         duration_seconds: repeat ? null : settings.duration_seconds,
         camera_preset: config.default,
         embodiment_mode: 'simulation',
-        scene_objects: sceneState,
+        scene_objects: simulationSceneObjects,
       }, session, traceId);
       const payload = await readApiResponse(response, 'Simulation');
       check();

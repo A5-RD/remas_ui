@@ -250,7 +250,28 @@
       }, window.location.origin);
     }
 
-    function loadModelFromURL(url, filename) {
+    function isFiniteVec3(value) {
+      return Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+    }
+
+    function normalizeTransform(value) {
+      if (!value || typeof value !== 'object') return null;
+      if (!isFiniteVec3(value.position) || !isFiniteVec3(value.rotation) || !isFiniteVec3(value.scale)) return null;
+      if (value.scale.some((entry) => entry <= 0)) return null;
+      return {
+        position: value.position.map(Number),
+        rotation: value.rotation.map(Number),
+        scale: value.scale.map(Number),
+      };
+    }
+
+    function applyTransform(object, transform) {
+      object.position.set(transform.position[0], transform.position[1], transform.position[2]);
+      object.rotation.set(transform.rotation[0], transform.rotation[1], transform.rotation[2]);
+      object.scale.set(transform.scale[0], transform.scale[1], transform.scale[2]);
+    }
+
+    function loadModelFromURL(url, filename, options = null) {
       const ext = filename.split('.').pop().toLowerCase();
 
       loadingOverlay.style.display = 'block';
@@ -265,7 +286,9 @@
             if (tag.dataset.filename === filename) tag.remove();
           }
         }
-        centerAndScale(object);
+        const transform = normalizeTransform(options?.transform);
+        if (transform) applyTransform(object, transform);
+        else centerAndScale(object);
         scene.add(object);
         loadedModels.set(filename, object);
         addModelTag(filename, object);
@@ -274,14 +297,16 @@
         setStatus(`Loaded: ${filename}`);
         window.parent.postMessage({ type: 'sigma-status', level: 'info', message: `Loaded ${filename}` }, window.location.origin);
 
-        // Frame camera on new model
-        const box = new THREE.Box3().setFromObject(object);
-        const center = box.getCenter(new THREE.Vector3());
-        const size = box.getSize(new THREE.Vector3());
-        const dist = Math.max(size.x, size.y, size.z) * 2.5;
-        camera.position.set(center.x + dist * 0.6, center.y + dist * 0.5, center.z + dist);
-        controls.target.copy(center);
-        controls.update();
+        // Frame camera on new model unless explicitly suppressed.
+        if (options?.fitView !== false) {
+          const box = new THREE.Box3().setFromObject(object);
+          const center = box.getCenter(new THREE.Vector3());
+          const size = box.getSize(new THREE.Vector3());
+          const dist = Math.max(size.x, size.y, size.z) * 2.5;
+          camera.position.set(center.x + dist * 0.6, center.y + dist * 0.5, center.z + dist);
+          controls.target.copy(center);
+          controls.update();
+        }
         publishSceneState();
       };
 
@@ -337,13 +362,13 @@
         return;
       }
       if (event.data?.type === 'load-model') {
-        const { url, filename, requestId } = event.data;
+        const { url, filename, requestId, options } = event.data;
         window.parent.postMessage({
           type: 'sigma-load-ack',
           requestId: requestId ?? null,
           filename: filename ?? null,
         }, window.location.origin);
-        if (url && filename) loadModelFromURL(url, filename);
+        if (url && filename) loadModelFromURL(url, filename, options);
         return;
       }
 
