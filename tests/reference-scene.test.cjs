@@ -14,12 +14,23 @@ const identity = { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
 const piano = { position: [1.85, 1.2, 0], rotation: [0, 0, -1.57], scale: [1.2, 1.2, 1.2] };
 const blend = 'Grand_Piano_Full_rigged_rev_02_audio_static.blend';
 const glb = blend.replace('.blend', '.glb');
-const scene = { avatar: identity, objects: { [blend]: piano, [glb]: piano } };
+const scene = {
+  avatar: { position: [-0.231956616, 1.178969979, -0.429554999], rotation: [0, 0, 1.535679817], scale: [1, 1, 1] },
+  objects: { [blend]: piano, [glb]: piano },
+  environment: {
+    [`${blend}::Bench`]: { position: [0.015523076057434082, -1.4031533002853394, -1.5971106392953516e-7], rotation: [0, 0, -3.4481383026641055e-11], scale: [0.42202237248420715, 0.3349383771419525, 0.3349383771419525] },
+    [`${blend}::Keys_White_Rigged.028`]: { position: [0.0102614164352417, -1.099737524986267, 0.6585258841514587], rotation: [0, 0, 0], scale: [0.008293287828564644, 0.006610400974750519, 0.006610400974750519] },
+  },
+};
 
 test('reference proxy is restricted to the reference transforms and objects', () => {
   assert.ok(context.isReferenceScene(scene));
   assert.ok(!context.isReferenceScene({ ...scene, avatar: { ...identity, scale: [2, 2, 2] } }));
   assert.ok(!context.isReferenceScene({ ...scene, objects: { ...scene.objects, 'chair.glb': identity } }));
+  assert.ok(!context.isReferenceScene({ ...scene, objects: { ...scene.objects, [glb]: { ...piano, position: [9, 0, 0] } } }));
+  const bench = `${blend}::Bench`;
+  assert.ok(!context.isReferenceScene({ ...scene, environment: { ...scene.environment, [bench]: identity } }));
+  assert.ok(!context.isReferenceScene({ ...scene, environment: { ...scene.environment, 'another-part': identity } }));
 });
 
 test('backend receives one piano blend with preset transform and no preview avatar', () => {

@@ -754,14 +754,28 @@ function initializeSimulation() {
 
   function isReferenceScene(initialScene) {
     const avatar = sanitizeInitialSceneTransform(initialScene?.avatar);
-    const piano = sanitizeInitialSceneTransform(initialScene?.objects?.['Grand_Piano_Full_rigged_rev_02_audio_static.blend']);
     const equal = (actual, expected) => actual && actual.every((value, i) => Math.abs(value - expected[i]) < 0.00001);
-    const knownObjects = new Set(['grand_piano_full_rigged_rev_02_audio_static.blend',
-      'grand_piano_full_rigged_rev_02_audio_static.glb']);
-    return Object.keys(initialScene?.objects || {}).every((name) => knownObjects.has(name.toLowerCase())) &&
-      avatar && piano && equal(avatar.position, [0, 0, 0]) && equal(avatar.rotation, [0, 0, 0]) &&
-      equal(avatar.scale, [1, 1, 1]) && equal(piano.position, [1.85, 1.2, 0]) &&
-      equal(piano.rotation, [0, 0, -1.57]) && equal(piano.scale, [1.2, 1.2, 1.2]);
+    const matches = (value, expected) => {
+      const actual = sanitizeInitialSceneTransform(value);
+      return actual && ['position', 'rotation', 'scale'].every((key) => equal(actual[key], expected[key]));
+    };
+    // The proxy is a baked snapshot, not an alternative source of placement.
+    // Reject it if any of the placement inputs captured in it have changed.
+    const pianoName = 'Grand_Piano_Full_rigged_rev_02_audio_static.blend';
+    const pianoTransform = { position: [1.85, 1.2, 0], rotation: [0, 0, -1.57], scale: [1.2, 1.2, 1.2] };
+    const objects = initialScene?.objects || {};
+    const allowed = new Set([pianoName.toLowerCase(), pianoName.replace('.blend', '.glb').toLowerCase()]);
+    const entries = Object.entries(objects);
+    const environment = initialScene?.environment || {};
+    const parts = {
+      [`${pianoName}::Bench`]: { position: [0.015523076057434082, -1.4031533002853394, -1.5971106392953516e-7], rotation: [0, 0, -3.4481383026641055e-11], scale: [0.42202237248420715, 0.3349383771419525, 0.3349383771419525] },
+      [`${pianoName}::Keys_White_Rigged.028`]: { position: [0.0102614164352417, -1.099737524986267, 0.6585258841514587], rotation: [0, 0, 0], scale: [0.008293287828564644, 0.006610400974750519, 0.006610400974750519] },
+    };
+    const nonGeometry = new Set(['ground_skin', 'backlight', 'mainlight', 'backlight.001', 'backlight.002']);
+    return matches(avatar, { position: [-0.231956616, 1.178969979, -0.429554999], rotation: [0, 0, 1.535679817], scale: [1, 1, 1] }) &&
+      entries.length > 0 && entries.every(([name, value]) => allowed.has(name.toLowerCase()) && matches(value, pianoTransform)) &&
+      Object.entries(parts).every(([name, value]) => matches(environment[name], value)) &&
+      Object.keys(environment).every((name) => Object.hasOwn(parts, name) || nonGeometry.has(name));
   }
 
   function normalizeSceneFilename(name) {
@@ -905,11 +919,19 @@ function initializeSimulation() {
     const preset = presets.find((entry) => entry?.id === config.default) || presets[0];
     const initialScene = preset?.initial_scene && typeof preset.initial_scene === 'object' ? preset.initial_scene : {};
     await ensureObjectCatalogLoadedForPreset();
-    if (isReferenceScene(initialScene) && availableObjectFilenames.includes(referencePreviewFilename)) {
-      const objectRef = ref(storage, `users/${userEmail}/objects/${referencePreviewFilename}`);
-      const url = await getDownloadURL(objectRef);
+    let referenceUrl = null;
+    if (isReferenceScene(initialScene)) {
+      if (location.hostname === '127.0.0.1') {
+        const response = await fetch('/local/reference-preview', { method: 'HEAD' });
+        if (response.ok) referenceUrl = '/local/reference-preview';
+      } else if (availableObjectFilenames.includes(referencePreviewFilename)) {
+        const objectRef = ref(storage, `users/${userEmail}/objects/${referencePreviewFilename}`);
+        referenceUrl = await getDownloadURL(objectRef);
+      }
+    }
+    if (referenceUrl) {
       sigmaBtn.click();
-      await loadObjectInSigma(url, referencePreviewFilename, {
+      await loadObjectInSigma(referenceUrl, referencePreviewFilename, {
         transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
         fitView: false, referenceCamera: true, replaceScene: true,
       });
