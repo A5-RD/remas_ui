@@ -317,7 +317,6 @@ function initializeSimulation() {
   // API INTEGRATION
   const apiBase = isLocal ? window.location.origin : "https://remas-api-507506689237.us-central1.run.app";
   const defaultSimulationBlendFilename = 'ava_1.8_dress_packed.blend';
-  const defaultSimulationAvatarGlbFilename = 'ava_1.8_dress_packed.glb';
   const defaultCameraPresetId = 'frame';
   const availableObjectFilenames = [];
   let latestSigmaSceneState = [];
@@ -565,7 +564,6 @@ function initializeSimulation() {
             description: preset.description,
           }));
       fillCameraPresetOptions(payload?.default || simulationCameraPresetSelect.value || defaultCameraPresetId);
-      renderObjectUploadChecklist(payload);
       sceneConfigStatus.textContent = payload.source === 'uploaded'
         ? 'Using your uploaded scene configuration for Blender renders.'
         : 'Using the default scene configuration.';
@@ -575,7 +573,6 @@ function initializeSimulation() {
       latestSceneConfigPayload = null;
       availableCameraPresets = [];
       fillCameraPresetOptions('');
-      renderObjectUploadChecklist(null);
       sceneConfigStatus.textContent = `Could not load scene configuration: ${error.message}`;
       return null;
     }
@@ -628,81 +625,6 @@ function initializeSimulation() {
 
   function getFilenameExtension(filename) {
     return String(filename || '').split('.').pop().toLowerCase();
-  }
-
-  function getObjectStem(filename) {
-    return String(filename || '').replace(/\.(blend1?|glb|gltf|obj|fbx)$/i, '');
-  }
-
-  function collectRequiredObjectUploads(configPayload = latestSceneConfigPayload) {
-    const requiredByStem = new Map();
-
-    const ensurePair = (stem, blendName = null, glbName = null) => {
-      if (!stem) return;
-      const current = requiredByStem.get(stem) || {
-        stem,
-        blend: `${stem}.blend`,
-        glb: `${stem}.glb`,
-      };
-      if (blendName) current.blend = blendName;
-      if (glbName) current.glb = glbName;
-      requiredByStem.set(stem, current);
-    };
-
-    const avatarStem = getObjectStem(defaultSimulationBlendFilename);
-    ensurePair(avatarStem, defaultSimulationBlendFilename, defaultSimulationAvatarGlbFilename);
-
-    const presets = Array.isArray(configPayload?.presets)
-      ? configPayload.presets
-      : (configPayload?.presets && typeof configPayload.presets === 'object'
-          ? Object.values(configPayload.presets)
-          : []);
-
-    for (const preset of presets) {
-      const initialSceneObjects = preset?.initial_scene?.objects;
-      if (!initialSceneObjects || typeof initialSceneObjects !== 'object') continue;
-      for (const objectName of Object.keys(initialSceneObjects)) {
-        const ext = getFilenameExtension(objectName);
-        const stem = getObjectStem(objectName);
-        if (!stem) continue;
-
-        if (ext === 'blend' || ext === 'blend1') {
-          ensurePair(stem, objectName, `${stem}.glb`);
-        } else if (ext === 'glb') {
-          ensurePair(stem, `${stem}.blend`, objectName);
-        }
-      }
-    }
-
-    return [...requiredByStem.values()].sort((left, right) => left.stem.localeCompare(right.stem));
-  }
-
-  function renderObjectUploadChecklist(configPayload = latestSceneConfigPayload) {
-    const guideList = document.getElementById('objects-upload-guide-list');
-    if (!guideList) return;
-
-    const required = collectRequiredObjectUploads(configPayload);
-    guideList.innerHTML = '';
-
-    if (!required.length) {
-      const li = document.createElement('li');
-      li.textContent = 'No required object uploads detected.';
-      guideList.appendChild(li);
-      return;
-    }
-
-    const availableSet = new Set(availableObjectFilenames.map((name) => String(name || '').toLowerCase()));
-
-    for (const pair of required) {
-      for (const filename of [pair.blend, pair.glb]) {
-        if (!filename) continue;
-        const present = availableSet.has(filename.toLowerCase());
-        const li = document.createElement('li');
-        li.className = present ? 'upload-present' : 'upload-missing';
-        li.textContent = `${present ? '✓' : '○'} ${filename}`;
-        guideList.appendChild(li);
-      }
-    }
   }
 
   function updateSimulationSceneSummary(sceneObjects = latestSigmaSceneState) {
@@ -1977,7 +1899,6 @@ function initializeSimulation() {
 
       if (items.length === 0) {
         refreshSimulationRunOptions();
-        renderObjectUploadChecklist();
         objectsList.innerHTML = '<li class="empty-msg">No objects uploaded.</li>';
         return;
       }
@@ -1990,12 +1911,10 @@ function initializeSimulation() {
       });
       availableBlendFiles.push(...blendItems.map((item) => item.name).sort((left, right) => left.localeCompare(right)));
       refreshSimulationRunOptions();
-      renderObjectUploadChecklist();
       renderObjectsSidebarList(objectNames);
     } catch (err) {
       console.error('[objects] Error loading objects:', err);
       refreshSimulationRunOptions();
-      renderObjectUploadChecklist();
       objectsList.innerHTML = `<li class="empty-msg">Error: ${err.code || err.message}</li>`;
     }
   }
@@ -2106,7 +2025,6 @@ function initializeSimulation() {
         sigmaBtn.click();
         await loadObjectInSigma(downloadURL, filename);
       }
-      renderObjectUploadChecklist();
       statusItem.remove();
       const objectsList = document.getElementById('objects-list');
       if (!objectsList.querySelector('li')) {
@@ -2200,7 +2118,6 @@ function initializeSimulation() {
         availableObjectFilenames.splice(0, availableObjectFilenames.length, ...availableObjectFilenames.filter(name => name !== filename));
         selectedObjectLi.remove();
         selectedObjectLi = null;
-        renderObjectUploadChecklist();
         await loadObjectsList(normalizeUserKey(userEmail));
         alert('Deleted ' + filename);
       } catch (err) {
