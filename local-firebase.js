@@ -64,21 +64,49 @@ export async function uploadString(item, value) {
 }
 export async function uploadBytes(item, file) {
   const { kind, name } = parsePath(item.fullPath);
-  if (kind !== 'objects' || !name) throw new Error('Expected an object filename');
+  if (!name) throw new Error('A filename is required');
+  if (kind === 'memories') {
+    const body = typeof file?.text === 'function' ? await file.text() : String(file ?? '');
+    JSON.parse(body);
+    await request(fileUrl(item), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+    return { ref: item };
+  }
+  if (kind !== 'objects') throw new Error('Expected an object filename');
   const form = new FormData();
   form.append('file', file, name);
   await request('/api/blender/upload-blend', { method: 'POST', body: form });
   return { ref: item };
 }
 export function uploadBytesResumable(item, file) {
-  const task = { snapshot: { ref: item, bytesTransferred: 0, totalBytes: file.size } };
+  const totalBytes = Number(file?.size) || 0;
+  let canceled = false;
+  let settled = false;
+  const task = {
+    snapshot: { ref: item, bytesTransferred: 0, totalBytes },
+    cancel() {
+      if (settled || canceled) return false;
+      canceled = true;
+      return true;
+    },
+  };
   task.on = (_event, progress, failure, complete) => {
     progress(task.snapshot);
     uploadBytes(item, file).then(() => {
-      task.snapshot.bytesTransferred = file.size;
+      if (canceled) {
+        settled = true;
+        const error = new Error('Upload canceled');
+        error.code = 'storage/canceled';
+        failure(error);
+        return;
+      }
+      task.snapshot.bytesTransferred = totalBytes;
       progress(task.snapshot);
+      settled = true;
       complete();
-    }, failure);
+    }, (error) => {
+      settled = true;
+      failure(error);
+    });
   };
   return task;
 }

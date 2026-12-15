@@ -115,6 +115,7 @@ function initializeSimulation() {
   });
   async function loadUserFiles(email) {
     const fileList = document.getElementById("file-list");
+    const uploadRows = [...fileList.querySelectorAll('li[data-upload-status-id]')];
     fileList.innerHTML = "<li>Loading files...</li>";
     availableMemoryFiles.length = 0;
 
@@ -127,6 +128,7 @@ function initializeSimulation() {
 
       if (sortedFilenames.length === 0) {
         fileList.innerHTML = "<li>No files found.</li>";
+        uploadRows.forEach((row) => fileList.appendChild(row));
         return;
       }
 
@@ -156,6 +158,8 @@ function initializeSimulation() {
 
         fileList.appendChild(li);
       });
+
+      uploadRows.forEach((row) => fileList.appendChild(row));
     } catch (error) {
       console.error("Error loading files:", error);
       refreshSimulationRunOptions();
@@ -165,6 +169,7 @@ function initializeSimulation() {
         ? 'Unable to load local Maps. Check the local memory directory and server.'
         : 'Unable to load Maps from cloud storage. Check your connection and storage access.';
       fileList.appendChild(message);
+      uploadRows.forEach((row) => fileList.appendChild(row));
     }
   }
 
@@ -269,19 +274,21 @@ function initializeSimulation() {
   const selectedFiles = new Set();
 
   fileList.addEventListener("click", (event) => {
-    if (event.target.tagName === "LI") {
-      const fileName = event.target.textContent;
+    const target = event.target;
+    if (!target || target.tagName !== "LI") return;
 
-      if (selectedFiles.has(fileName)) {
-        selectedFiles.delete(fileName);
-        event.target.classList.remove("selected");
-      } else {
-        selectedFiles.add(fileName);
-        event.target.classList.add("selected");
-      }
+    const fileName = target.dataset.filename;
+    if (!fileName) return;
 
-      console.log("Selected files:", [...selectedFiles]);
+    if (selectedFiles.has(fileName)) {
+      selectedFiles.delete(fileName);
+      target.classList.remove("selected");
+    } else {
+      selectedFiles.add(fileName);
+      target.classList.add("selected");
     }
+
+    console.log("Selected files:", [...selectedFiles]);
   });
 
 
@@ -749,6 +756,7 @@ function initializeSimulation() {
     if (!renderable.length) return null;
 
     const preferred = [
+      'ava_belted_cloth_hair_texture.glb',
       'ava_1.8_dress_packed.glb',
       'ava_1.8_dress_preview.glb',
       'ava_1.8_dress_packed.gltf',
@@ -1172,11 +1180,29 @@ function initializeSimulation() {
 
 
   // Add File
-  async function uploadFile(user, file) {
+  async function uploadFile(user, file, { onProgress, onTask } = {}) {
     const filename = await getUniqueFilename(user);
     const text = await file.text();
     JSON.parse(text);
-    await uploadString(ref(storage, `users/${user}/memories/${filename}`), text, 'raw', { contentType: 'application/json' });
+    const memoryRef = ref(storage, `users/${user}/memories/${filename}`);
+    const uploadTask = uploadBytesResumable(
+      memoryRef,
+      new Blob([text], { type: 'application/json' }),
+      { contentType: 'application/json' },
+    );
+    onTask?.(uploadTask);
+    await new Promise((resolve, reject) => {
+      uploadTask.on('state_changed',
+        (taskSnapshot) => {
+          const percent = taskSnapshot.totalBytes
+            ? Math.round((taskSnapshot.bytesTransferred / taskSnapshot.totalBytes) * 100)
+            : 0;
+          onProgress?.(percent, taskSnapshot.bytesTransferred, taskSnapshot.totalBytes);
+        },
+        reject,
+        resolve,
+      );
+    });
     return { filename };
   }
 
@@ -1239,26 +1265,132 @@ function initializeSimulation() {
     fileInput.click(); // Show file picker
   });
 
-  fileInput.addEventListener("change", async () => {
-    const file = fileInput.files[0];
-    if (!file || file.type !== "application/json") {
-      return;
+  function upsertListUploadStatus(listId, uploadId, filename, text, {
+    color = '#fff',
+    cancelable = false,
+    onCancel = null,
+  } = {}) {
+    const list = document.getElementById(listId);
+    const emptyMsg = list.querySelector('.empty-msg');
+    if (emptyMsg) emptyMsg.remove();
+
+    let li = [...list.querySelectorAll('li')]
+      .find((item) => item.dataset.uploadStatusId === uploadId);
+
+    if (!li) {
+      li = document.createElement('li');
+      li.classList.add('upload-status-item');
+      li.dataset.uploadStatusId = uploadId;
+      li.dataset.uploadStatusFilename = filename;
+      list.appendChild(li);
     }
 
-    const user = auth.currentUser?.email;
-    if (!user) {
-      alert("User not authenticated");
+    li.style.color = color;
+    li.textContent = `[upload] ${filename}: ${text}`;
+
+    if (cancelable && typeof onCancel === 'function') {
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'upload-status-cancel';
+      cancelBtn.title = `Cancel upload of ${filename}`;
+      cancelBtn.setAttribute?.('aria-label', `Cancel upload of ${filename}`);
+      cancelBtn.textContent = '×';
+      cancelBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      });
+      li.appendChild(cancelBtn);
+    }
+
+    return li;
+  }
+
+  async function processMapUploadFile(file, user) {
+    const uploadId = `map-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    let cancelUpload = null;
+    let canceledByUser = false;
+    const fileMb = (file.size / 1024 / 1024).toFixed(1);
+
+    const renderStatus = (text, color = '#fff', cancelable = false) => upsertListUploadStatus(
+      'file-list',
+      uploadId,
+      file.name,
+      text,
+      {
+        color,
+        cancelable,
+        onCancel: () => {
+          canceledByUser = true;
+          if (cancelUpload) {
+            try {
+              cancelUpload();
+            } catch (cancelErr) {
+              console.warn('[map-upload] cancel failed for', file.name, cancelErr);
+            }
+          }
+          renderStatus('canceled by user', '#f2b74a', false);
+        },
+      },
+    );
+
+    const statusItem = renderStatus('queued', '#9ab4c4', false);
+
+    if (file.type !== 'application/json') {
+      renderStatus('failed (must be a JSON file)', '#ff6666', false);
       return;
     }
 
     try {
-      const result = await uploadFile(user, file);
+      renderStatus(`uploading… (0%, 0.0/${fileMb} MB)`, '#00d0ff', true);
+
+      const result = await uploadFile(user, file, {
+        onTask: (task) => {
+          cancelUpload = () => task.cancel?.();
+          renderStatus(`uploading… (0%, 0.0/${fileMb} MB)`, '#00d0ff', true);
+        },
+        onProgress: (percent, bytesTransferred, totalBytes) => {
+          const uploadedMb = (bytesTransferred / 1024 / 1024).toFixed(1);
+          const totalMb = ((totalBytes || file.size) / 1024 / 1024).toFixed(1);
+          renderStatus(`uploading… (${percent}%, ${uploadedMb}/${totalMb} MB)`, '#00d0ff', true);
+        },
+      });
+
+      if (canceledByUser) return;
+
+      statusItem.remove();
       await loadUserFiles(user);
-      alert("Uploaded successfully as " + result.filename);
+      const uploadedItem = [...fileList.querySelectorAll('li.file-item')]
+        .find((li) => li.dataset.filename === result.filename);
+      if (uploadedItem) {
+        selectedFiles.delete(result.filename);
+      }
     } catch (err) {
-      console.error(err);
-      alert("Upload failed");
+      if (canceledByUser || err?.code === 'storage/canceled') {
+        renderStatus('canceled by user', '#f2b74a', false);
+        return;
+      }
+      console.error('[map-upload] upload failed for', file.name, err);
+      renderStatus(`failed (${err?.message || err})`, '#ff6666', false);
     }
+  }
+
+  fileInput.addEventListener("change", () => {
+    const files = Array.from(fileInput.files || []);
+    if (!files.length) return;
+
+    const user = auth.currentUser?.email;
+    if (!user) {
+      alert("User not authenticated");
+      fileInput.value = "";
+      return;
+    }
+
+    for (const file of files) {
+      void processMapUploadFile(file, user);
+    }
+
+    fileInput.value = "";
   });
 
   const RENDERABLE_EXTS = new Set(['glb', 'gltf', 'obj']);
@@ -1306,7 +1438,7 @@ function initializeSimulation() {
     return header;
   }
 
-  async function uploadObjectFile(userEmail, file, { onProgress, needsDownloadUrl = true } = {}) {
+  async function uploadObjectFile(userEmail, file, { onProgress, onTask, needsDownloadUrl = true } = {}) {
     try {
       const localHeader = formatHeader(new Uint8Array(await file.slice(0, 32).arrayBuffer()));
       console.log('[upload] local file verification:', {
@@ -1320,6 +1452,7 @@ function initializeSimulation() {
       const objectRef = ref(storage, `users/${userEmail}/objects/${file.name}`);
       const metadata = { contentType: file.type || 'application/octet-stream' };
       const uploadTask = uploadBytesResumable(objectRef, file, metadata);
+      onTask?.(uploadTask);
       const snapshot = await new Promise((resolve, reject) => {
         uploadTask.on('state_changed',
           (taskSnapshot) => {
@@ -1942,52 +2075,94 @@ function initializeSimulation() {
     li.classList.add('file-item');
     li.classList.add('blend-item');
     li.title = 'Click to select or deselect (Ctrl/Cmd/Alt+click to inspect)';
-    li.addEventListener('click', (e) => {
+    const handleBlendSelect = (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) {
         debugGetBlendHeader(filename);
         return;
       }
       setSelectedObject(li);
-    });
+    };
+    li.addEventListener('click', handleBlendSelect);
+    li.addEventListener('dblclick', handleBlendSelect);
     objectsList.appendChild(li);
   }
 
-  function upsertUploadStatus(filename, text, color = '#fff') {
+  function upsertUploadStatus(uploadId, filename, text, {
+    color = '#fff',
+    cancelable = false,
+    onCancel = null,
+  } = {}) {
     const objectsList = document.getElementById('objects-list');
     const emptyMsg = objectsList.querySelector('.empty-msg');
     if (emptyMsg) emptyMsg.remove();
 
     let li = [...objectsList.querySelectorAll('li')]
-      .find(item => item.dataset.uploadStatusFilename === filename);
+      .find((item) => item.dataset.uploadStatusId === uploadId);
 
     if (!li) {
       li = document.createElement('li');
-      li.classList.add('file-item');
+      li.classList.add('upload-status-item');
+      li.dataset.uploadStatusId = uploadId;
       li.dataset.uploadStatusFilename = filename;
       objectsList.appendChild(li);
     }
 
-    li.textContent = `[upload] ${filename}: ${text}`;
     li.style.color = color;
+    li.textContent = `[upload] ${filename}: ${text}`;
+
+    if (cancelable && typeof onCancel === 'function') {
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'upload-status-cancel';
+      cancelBtn.title = `Cancel upload of ${filename}`;
+      cancelBtn.setAttribute?.('aria-label', `Cancel upload of ${filename}`);
+      cancelBtn.textContent = '×';
+      cancelBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      });
+      li.appendChild(cancelBtn);
+    }
+
     return li;
   }
 
   async function processObjectUploadFile(file, userEmail) {
     const ext = (file.name.split('.').pop() || '').toLowerCase();
-    const statusItem = upsertUploadStatus(file.name, 'queued', '#9ab4c4');
+    const uploadId = `object-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    let cancelUpload = null;
+    let canceledByUser = false;
+    const statusItem = upsertUploadStatus(uploadId, file.name, 'queued', { color: '#9ab4c4' });
+    const renderStatus = (text, color = '#fff', cancelable = false) => upsertUploadStatus(uploadId, file.name, text, {
+      color,
+      cancelable,
+      onCancel: () => {
+        canceledByUser = true;
+        if (cancelUpload) {
+          try {
+            cancelUpload();
+          } catch (cancelErr) {
+            console.warn('[object-upload] cancel failed for', file.name, cancelErr);
+          }
+        }
+        renderStatus('canceled by user', '#f2b74a', false);
+      },
+    });
 
     if (!ext) {
-      upsertUploadStatus(file.name, 'failed (missing extension)', '#ff6666');
+      renderStatus('failed (missing extension)', '#ff6666');
       return { filename: file.name, result: 'failed' };
     }
 
     if (!NEEDS_CONVERSION_EXTS.has(ext) && !RENDERABLE_EXTS.has(ext)) {
-      upsertUploadStatus(file.name, `skipped (unsupported .${ext})`, '#f2b74a');
+      renderStatus(`skipped (unsupported .${ext})`, '#f2b74a');
       return { filename: file.name, result: 'skipped' };
     }
 
     try {
-      upsertUploadStatus(file.name, `uploading… (0%, ${Math.round(file.size / 1024 / 1024 * 10) / 10} MB)`, '#00d0ff');
+      const totalMb = (Math.round(file.size / 1024 / 1024 * 10) / 10).toFixed(1);
+      renderStatus(`uploading… (0%, 0.0/${totalMb} MB)`, '#00d0ff', true);
 
       if (NEEDS_CONVERSION_EXTS.has(ext)) {
         try {
@@ -1996,7 +2171,7 @@ function initializeSimulation() {
           if (!header.ascii.startsWith('BLENDER')) {
             const proceed = confirm(`${file.name} is ${header.signature}.\nHeader: ${header.hex}\n\nA valid .blend begins with BLENDER. Upload anyway?`);
             if (!proceed) {
-              upsertUploadStatus(file.name, 'skipped by user (header check)', '#f2b74a');
+              renderStatus('skipped by user (header check)', '#f2b74a');
               return { filename: file.name, result: 'skipped' };
             }
           }
@@ -2007,12 +2182,20 @@ function initializeSimulation() {
 
       const { downloadURL, filename } = await uploadObjectFile(userEmail, file, {
         needsDownloadUrl: !NEEDS_CONVERSION_EXTS.has(ext),
+        onTask: (task) => {
+          cancelUpload = () => task.cancel?.();
+          renderStatus(`uploading… (0%, 0.0/${totalMb} MB)`, '#00d0ff', true);
+        },
         onProgress: (percent, bytesTransferred, totalBytes) => {
           const uploadedMb = (bytesTransferred / 1024 / 1024).toFixed(1);
           const totalMb = (totalBytes / 1024 / 1024).toFixed(1);
-          upsertUploadStatus(file.name, `uploading… (${percent}%, ${uploadedMb}/${totalMb} MB)`, '#00d0ff');
+          renderStatus(`uploading… (${percent}%, ${uploadedMb}/${totalMb} MB)`, '#00d0ff', true);
         },
       });
+
+      if (canceledByUser) {
+        return { filename: file.name, result: 'canceled' };
+      }
 
       if (!availableObjectFilenames.includes(filename)) {
         availableObjectFilenames.push(filename);
@@ -2027,15 +2210,21 @@ function initializeSimulation() {
       }
       statusItem.remove();
       const objectsList = document.getElementById('objects-list');
+      [...objectsList.querySelectorAll('li')]
+        .filter((li) => li.dataset.uploadStatusFilename === filename)
+        .forEach((li) => li.remove());
       if (!objectsList.querySelector('li')) {
         objectsList.innerHTML = '<li class="empty-msg">No objects uploaded.</li>';
       }
 
       return { filename, result: 'uploaded' };
     } catch (err) {
+      if (canceledByUser || err?.code === 'storage/canceled') {
+        renderStatus('canceled by user', '#f2b74a');
+        return { filename: file.name, result: 'canceled' };
+      }
       console.error('[object-upload] upload failed for', file.name, err);
-      statusItem.textContent = `[upload] ${file.name}: failed (${err?.message || err})`;
-      statusItem.style.color = '#ff6666';
+      renderStatus(`failed (${err?.message || err})`, '#ff6666');
       return { filename: file.name, result: 'failed', error: err };
     }
   }
@@ -2072,23 +2261,11 @@ function initializeSimulation() {
         return;
       }
 
-      uploadBlendButton.disabled = true;
-      const previousLabel = uploadBlendButton.textContent;
-      uploadBlendButton.textContent = '…';
-
-      try {
-        for (const file of files) {
-          await processObjectUploadFile(file, userEmail);
-        }
-      } catch (err) {
-        console.error(err);
-        alert(`Upload queue failed: ${err.message}`);
-      } finally {
-        uploadBlendButton.disabled = false;
-        uploadBlendButton.textContent = previousLabel;
-        await loadObjectsList(normalizeUserKey(userEmail));
-        blendFileInput.value = "";
+      for (const file of files) {
+        void processObjectUploadFile(file, userEmail);
       }
+
+      blendFileInput.value = "";
     });
   }
 

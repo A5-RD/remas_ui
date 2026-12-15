@@ -361,6 +361,42 @@ body, html {
   white-space: nowrap;
 }
 
+#file-list li.upload-status-item,
+#objects-list li.upload-status-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: default;
+  white-space: normal;
+  word-break: break-word;
+}
+
+#file-list li.upload-status-item:hover,
+#objects-list li.upload-status-item:hover {
+  background: rgba(70, 70, 70, 1);
+}
+
+.upload-status-cancel {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid #888;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  line-height: 1;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.upload-status-cancel:hover {
+  border-color: #ff6b6b;
+  color: #ff8f8f;
+  background: rgba(75, 0, 0, 0.35);
+}
+
 #file-list li.selected {
   background-color: #e0e0e0;
   font-weight: bold;

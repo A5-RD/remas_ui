@@ -58,12 +58,20 @@ function harness() {
     document: { getElementById: () => list, createElement: () => new Element() },
     auth: { currentUser: { email: 'test@example.com' } },
     uploadBlendButton: button, blendFileInput: input,
+    availableObjectFilenames: [],
     NEEDS_CONVERSION_EXTS: new Set(['blend', 'blend1']),
     RENDERABLE_EXTS: new Set(['glb', 'gltf', 'obj']),
     formatHeader: () => ({ ascii: 'BLENDER' }),
     uploadObjectFile: async (_email, file, { onProgress }) => {
       onProgress(50, 5, 10);
       return { filename: file.name, downloadURL: 'model-url' };
+    },
+    addObjectToList: (filename) => {
+      const li = new Element();
+      li.textContent = filename;
+      li.dataset.filename = filename;
+      list.appendChild(li);
+      return li;
     },
     sigmaBtn: { click() {} }, loadObjectInSigma: (...args) => loaded.push(args),
     debugGetBlendHeader() {}, confirm: () => true, alert: message => alerts.push(message),
@@ -75,6 +83,7 @@ function harness() {
 }
 const file = name => ({ name, size: 10, slice: () => ({ arrayBuffer: async () => new ArrayBuffer(0) }) });
 const rows = list => list.children.map(child => child.textContent);
+const flush = () => new Promise(resolve => setImmediate(resolve));
 
 test('converted blend rows use plain filenames and retain double-click selection', () => {
   const { c, list } = harness();
@@ -109,13 +118,13 @@ test('progress remains visible until success, without replacing selection or ale
   const upload = input.listeners.change();
   await progress;
   assert.match(rows(list).join(' '), /new\.blend: uploading… \(50%/);
-  assert.equal(button.disabled, true);
+  assert.notEqual(button.disabled, true);
   finish();
   await upload;
   assert.deepEqual(rows(list), ['selected.blend', 'new.blend']);
   assert.equal(c.selected(), selected);
   assert.ok(selected.classList.contains('selected'));
-  assert.equal(button.disabled, false);
+  assert.notEqual(button.disabled, true);
   assert.deepEqual(alerts, []);
 });
 
@@ -127,11 +136,13 @@ test('failure and skipped rows remain; successful retry removes only its own sta
   c.uploadObjectFile = async () => { throw new Error('network down'); };
   input.files = [file('failed.blend'), file('unsupported.fbx')];
   await input.listeners.change();
+  await flush();
   assert.match(rows(list).join(' '), /failed\.blend: failed \(network down\)/);
   assert.match(rows(list).join(' '), /unsupported\.fbx: skipped/);
   c.uploadObjectFile = async (_email, f) => ({ filename: f.name });
   input.files = [file('failed.blend')];
   await input.listeners.change();
+  await flush();
   assert.deepEqual(rows(list), ['selected.blend', '[upload] unsupported.fbx: skipped (unsupported .fbx)', 'failed.blend']);
   assert.equal(c.selected(), selected);
   assert.deepEqual(alerts, []);
@@ -144,6 +155,7 @@ test('re-uploading a selected blend preserves its existing row and selection', a
   selected.listeners.dblclick({});
   input.files = [file('avatar.blend')];
   await input.listeners.change();
+  await flush();
   assert.deepEqual(rows(list), ['avatar.blend']);
   assert.equal(list.children[0], selected);
   assert.equal(c.selected(), selected);
@@ -151,11 +163,12 @@ test('re-uploading a selected blend preserves its existing row and selection', a
   assert.equal(selected.dataset.convertedFilename, 'avatar.glb');
 });
 
-test('successful renderable upload leaves an empty-list message and loads Sigma', async () => {
+test('successful renderable upload adds object row and loads Sigma', async () => {
   const { list, input, loaded, alerts } = harness();
   input.files = [file('model.glb')];
   await input.listeners.change();
-  assert.deepEqual(rows(list), ['No .blend files uploaded.']);
+  await flush();
+  assert.deepEqual(rows(list), ['model.glb']);
   assert.deepEqual(loaded, [['model-url', 'model.glb']]);
   assert.deepEqual(alerts, []);
 });
