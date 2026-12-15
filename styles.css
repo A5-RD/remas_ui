@@ -527,6 +527,40 @@ body, html {
   background-color: rgba(40, 40, 40, 0.1);
 }
 
+#objects-upload-guide {
+  border-top: 1px solid #444;
+  border-bottom: 1px solid #444;
+  padding: 8px 10px 6px;
+  background: rgba(20, 20, 20, 0.28);
+}
+
+.objects-guide-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #9dc9d6;
+  margin-bottom: 6px;
+}
+
+#objects-upload-guide-list {
+  margin: 0;
+  padding: 0 0 0 14px;
+  font-size: 11px;
+  color: #c9d6dc;
+}
+
+#objects-upload-guide-list li {
+  margin: 0 0 4px 0;
+  line-height: 1.25;
+}
+
+#objects-upload-guide-list li.upload-present {
+  color: #8be28b;
+}
+
+#objects-upload-guide-list li.upload-missing {
+  color: #f0c47e;
+}
+
 #objects-list li {
   padding: 8px;
   background: rgba(70, 70, 70, 1);
@@ -559,6 +593,24 @@ body, html {
 #objects-list li.empty-msg:hover {
   background: transparent;
   color: #888;
+}
+
+#objects-list li.objects-list-section {
+  cursor: default;
+  color: #9dc9d6;
+  background: transparent;
+  margin: 6px 0 4px;
+  padding: 4px 2px;
+  border-bottom: 1px solid rgba(157, 201, 214, 0.3);
+  border-radius: 0;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+#objects-list li.objects-list-section:hover {
+  background: transparent;
+  color: #9dc9d6;
 }
 
 /* Blend object selection modal */
