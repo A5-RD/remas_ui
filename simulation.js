@@ -750,6 +750,77 @@ function initializeSimulation() {
     );
   }
 
+  function normalizeSceneFilename(name) {
+    return String(name || '').trim().toLowerCase();
+  }
+
+  function sceneFilenameStem(name) {
+    return normalizeSceneFilename(name).replace(/\.(blend1?|glb|gltf|obj|fbx)$/i, '');
+  }
+
+  function collectPresetSceneObjects(config) {
+    if (!config || typeof config !== 'object') return [];
+    const presets = Array.isArray(config.presets)
+      ? config.presets
+      : (config.presets && typeof config.presets === 'object'
+          ? Object.entries(config.presets).map(([id, value]) => ({ id, ...(value || {}) }))
+          : []);
+    const preset = presets.find((entry) => entry?.id === config.default) || presets[0];
+    const initialScene = preset?.initial_scene && typeof preset.initial_scene === 'object' ? preset.initial_scene : {};
+    return Object.entries(initialScene.objects || {})
+      .map(([filename, transform]) => {
+        const clean = sanitizeInitialSceneTransform(transform);
+        if (!clean || !filename) return null;
+        return {
+          filename,
+          position: clean.position,
+          rotation: clean.rotation,
+          scale: clean.scale,
+          visible: true,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  function mergeSceneObjectsForSimulation(config, sigmaSceneState) {
+    const sigma = Array.isArray(sigmaSceneState)
+      ? sigmaSceneState.filter((entry) => !isAvatarSceneObject(entry?.filename))
+      : [];
+    const presetObjects = collectPresetSceneObjects(config);
+    if (!presetObjects.length) return sigma;
+
+    const exact = new Map();
+    const stem = new Map();
+    for (const entry of presetObjects) {
+      const fileKey = normalizeSceneFilename(entry.filename);
+      const stemKey = sceneFilenameStem(entry.filename);
+      if (fileKey) exact.set(fileKey, entry);
+      if (stemKey) stem.set(stemKey, entry);
+    }
+
+    const merged = [];
+    const consumed = new Set();
+
+    for (const entry of sigma) {
+      const fileKey = normalizeSceneFilename(entry?.filename);
+      const stemKey = sceneFilenameStem(entry?.filename);
+      const preset = exact.get(fileKey) || stem.get(stemKey);
+      if (preset) {
+        merged.push({ ...entry, ...preset, filename: entry.filename || preset.filename });
+        consumed.add(normalizeSceneFilename(preset.filename));
+      } else {
+        merged.push(entry);
+      }
+    }
+
+    for (const entry of presetObjects) {
+      const key = normalizeSceneFilename(entry.filename);
+      if (!consumed.has(key)) merged.push(entry);
+    }
+
+    return merged;
+  }
+
   function resolvePresetObjectFilename(name) {
     if (!name || typeof name !== 'string') return null;
     if (/\.(blend|blend1)$/i.test(name)) {
@@ -846,7 +917,7 @@ function initializeSimulation() {
       try {
         const resolved = await resolveRenderableObjectUrl(userEmail, entry.name);
         if (!resolved?.url || !resolved.filename) continue;
-        await loadObjectInSigma(resolved.url, resolved.filename, { transform: entry.transform, fitView: false });
+        await loadObjectInSigma(resolved.url, resolved.filename, { fitView: false });
         loaded.push(resolved.filename);
       } catch (error) {
         console.warn('[simulation] skipped preset object load', { name: entry.name, error: error?.message || error });
@@ -1026,7 +1097,7 @@ function initializeSimulation() {
       latestSigmaSceneState = sceneState;
       updateSimulationSceneSummary(latestSigmaSceneState);
 
-      const simulationSceneObjects = sceneState.filter((entry) => !isAvatarSceneObject(entry?.filename));
+      const simulationSceneObjects = mergeSceneObjectsForSimulation(config, sceneState);
 
       setSimulationStatus(`Starting with ${startMemory}. The server is preparing and rendering the video; this can take several minutes. Progress and remaining time are unavailable.`, 'info');
       const response = await postSimulationJson(`/api/blender/simulate/${encodeURIComponent(defaultSimulationBlendFilename)}`, {
