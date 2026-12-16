@@ -307,6 +307,7 @@ function initializeSimulation() {
     sigmaBtn.classList.add("selected");
     psiBtn.classList.remove("selected");
     showSigmaContainer();
+    initializeLocalSeatedPreview();
   });
 
   function showPsiContainer() {
@@ -723,6 +724,30 @@ function initializeSimulation() {
     });
   }
 
+  let localSeatedPreviewStarted = false;
+  async function initializeLocalSeatedPreview() {
+    if (!isLocal || localSeatedPreviewStarted || simulationSession || !auth.currentUser) return;
+    localSeatedPreviewStarted = true;
+    const user = auth.currentUser;
+    try {
+      const state = await requestSigmaSceneState();
+      if (state.length || auth.currentUser !== user || simulationSession) return;
+      const config = await readApiResponse(await fetchApi('/api/blender/scene-config'), 'Scene configuration');
+      const preset = Array.isArray(config.presets) && config.presets.find((entry) => entry.id === config.default);
+      if (!preset || !isReferenceScene(preset.initial_scene)) {
+        setSimulationStatus('The current object presets do not match the seated reference preview.', 'info');
+        return;
+      }
+      const current = await requestSigmaSceneState();
+      if (current.length || auth.currentUser !== user || simulationSession) return;
+      await applyScenePresetObjectsToSigma(config, { referenceOnly: true });
+    } catch (error) {
+      localSeatedPreviewStarted = false;
+      console.warn('[simulation] seated preview unavailable', error);
+      setSimulationStatus(`Seated preview unavailable: ${error.message || error}`, 'error');
+    }
+  }
+
   function sanitizeInitialSceneTransform(value) {
     if (!value || typeof value !== 'object') return null;
     const position = Array.isArray(value.position) && value.position.length === 3 && value.position.every(Number.isFinite)
@@ -907,7 +932,7 @@ function initializeSimulation() {
     return null;
   }
 
-  async function applyScenePresetObjectsToSigma(config) {
+  async function applyScenePresetObjectsToSigma(config, { referenceOnly = false } = {}) {
     const userEmail = normalizeUserKey(auth.currentUser?.email);
     if (!userEmail || !config || typeof config !== 'object') return;
 
@@ -935,9 +960,10 @@ function initializeSimulation() {
         transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
         fitView: false, referenceCamera: true, replaceScene: true,
       });
-      setSimulationStatus('Loaded the reference first-frame scene into Sigma.', 'info');
+      setSimulationStatus('Loaded the static reference first-frame scene into Sigma; it is not an animated rig.', 'info');
       return;
     }
+    if (referenceOnly) throw new Error('The seated reference asset is not available on this server');
     const objectEntries = Object.entries(initialScene.objects || {})
       .map(([name, transform]) => ({ name, transform: sanitizeInitialSceneTransform(transform) }))
       .filter((entry) => entry.transform);
@@ -1952,7 +1978,7 @@ function initializeSimulation() {
 
   function _sendToSigma(url, filename, requestId = 0, options = null) {
     const sigmaIframe = document.getElementById('sigma-iframe');
-    if (sigmaIframe?.contentWindow) {
+    if (sigmaReady && sigmaIframe?.contentWindow) {
       sigmaIframe.contentWindow.postMessage({ type: 'load-model', url, filename, requestId, options }, window.location.origin);
       return true;
     }
