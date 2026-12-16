@@ -776,6 +776,15 @@ function initializeSimulation() {
   }
 
   const referencePreviewFilename = 'ava_piano_reference_frame1.glb';
+  // The static GLB was baked from this exact posture; it cannot reflect edits.
+  const referencePoseHash = '90984fa09d67cede88aa01ea2f69cc3ea0b35c0f42ed9d676825196fef187826';
+
+  async function matchesReferencePose(pose) {
+    if (!pose || !globalThis.crypto?.subtle) return false;
+    const bytes = new TextEncoder().encode(JSON.stringify(pose));
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('') === referencePoseHash;
+  }
 
   function isReferenceScene(initialScene) {
     const avatar = sanitizeInitialSceneTransform(initialScene?.avatar);
@@ -945,7 +954,8 @@ function initializeSimulation() {
     const initialScene = preset?.initial_scene && typeof preset.initial_scene === 'object' ? preset.initial_scene : {};
     await ensureObjectCatalogLoadedForPreset();
     let referenceUrl = null;
-    if (isReferenceScene(initialScene)) {
+    const referenceMatches = isReferenceScene(initialScene) && await matchesReferencePose(initialScene.avatar_pose);
+    if (referenceMatches) {
       if (location.hostname === '127.0.0.1') {
         const response = await fetch('/local/reference-preview', { method: 'HEAD' });
         if (response.ok) referenceUrl = '/local/reference-preview';
@@ -964,6 +974,13 @@ function initializeSimulation() {
       return;
     }
     if (referenceOnly) throw new Error('The seated reference asset is not available on this server');
+    if (initialScene.avatar_pose) {
+      document.getElementById('sigma-iframe')?.contentWindow?.postMessage({
+        type: 'remove-model', filename: referencePreviewFilename,
+      }, window.location.origin);
+      setSimulationStatus('The static Sigma preview is unavailable for this posture; Blender will use the object preset.', 'info');
+      return;
+    }
     const objectEntries = Object.entries(initialScene.objects || {})
       .map(([name, transform]) => ({ name, transform: sanitizeInitialSceneTransform(transform) }))
       .filter((entry) => entry.transform);

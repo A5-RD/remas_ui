@@ -3,13 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '../simulation.js'), 'utf8');
 const start = source.indexOf('  function sanitizeInitialSceneTransform(');
 const end = source.indexOf('  function resolvePresetObjectFilename(', start);
 assert.ok(start >= 0 && end > start);
-const context = vm.createContext({});
-vm.runInContext(source.slice(start, end) + '\nthis.isReferenceScene = isReferenceScene; this.merge = mergeSceneObjectsForSimulation;', context);
+const context = vm.createContext({ crypto: webcrypto, TextEncoder, Uint8Array });
+vm.runInContext(source.slice(start, end) + '\nthis.isReferenceScene = isReferenceScene; this.merge = mergeSceneObjectsForSimulation; this.matchesReferencePose = matchesReferencePose;', context);
 const identity = { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
 const piano = { position: [1.85, 1.2, 0], rotation: [0, 0, -1.57], scale: [1.2, 1.2, 1.2] };
 const blend = 'Grand_Piano_Full_rigged_rev_02_audio_static.blend';
@@ -39,4 +40,12 @@ test('backend receives one piano blend with preset transform and no preview avat
   assert.equal(result.length, 1);
   assert.equal(result[0].filename, blend);
   assert.deepEqual(Array.from(result[0].scale), [1.2, 1.2, 1.2]);
+});
+
+test('baked preview matches the preset posture and rejects posture edits', async () => {
+  const presetPath = path.join(__dirname, '../../REMAS/src/visualization/object_presets.json');
+  const pose = JSON.parse(fs.readFileSync(presetPath, 'utf8')).presets.frame.initial_scene.avatar_pose;
+  assert.equal(await context.matchesReferencePose(pose), true);
+  pose.bones['hand_ik.L'].location[0] += 0.125;
+  assert.equal(await context.matchesReferencePose(pose), false);
 });

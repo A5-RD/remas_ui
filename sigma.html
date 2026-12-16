@@ -369,6 +369,21 @@
     // Receive model from parent (simulation.js)
     window.addEventListener('message', (event) => {
       if (event.source !== window.parent || event.origin !== window.location.origin) return;
+      if (event.data?.type === 'remove-model') {
+        const name = event.data.filename;
+        const model = loadedModels.get(name);
+        if (model) {
+          livePreview.modelRemoved(model);
+          scene.remove(model);
+          loadedModels.delete(name);
+          for (const tag of modelListEl.children) {
+            if (tag.dataset.filename === name) tag.remove();
+          }
+          if (!loadedModels.size) dropHint.style.display = 'block';
+          publishSceneState();
+        }
+        return;
+      }
       if (event.data?.type === 'live-stop') {
         if (event.data.requestId === liveRequestId) {
           livePreview.stop();
