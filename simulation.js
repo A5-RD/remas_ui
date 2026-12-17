@@ -736,7 +736,7 @@ function initializeSimulation() {
       if (state.length || auth.currentUser !== user || simulationSession) {
         if (state.length && !state.some((item) => item.filename === referencePreviewFilename)) {
           localSeatedPreviewStarted = false;
-          setSimulationStatus('Sigma contains separately loaded objects, not the preset starting pose. Use “Show starting scene” to see the seated reference.', 'info');
+          setSimulationStatus('Sigma contains separately loaded objects, not the preset starting pose.', 'info');
         }
         return;
       }
@@ -977,17 +977,12 @@ function initializeSimulation() {
     let referenceUrl = null;
     const referenceMatches = isReferenceScene(initialScene) && await matchesReferencePose(initialScene.avatar_pose);
     if (referenceMatches) {
-      if (location.hostname === '127.0.0.1') {
-        const response = await fetch('/local/reference-preview', { method: 'HEAD' });
-        if (response.ok) referenceUrl = '/local/reference-preview';
-      } else {
-        if (!availableObjectFilenames.includes(referencePreviewFilename)) {
-          await ensureObjectCatalogLoadedForPreset({ force: true });
-        }
-        if (availableObjectFilenames.includes(referencePreviewFilename)) {
-          const objectRef = ref(storage, `users/${userEmail}/objects/${referencePreviewFilename}`);
-          referenceUrl = await getDownloadURL(objectRef);
-        }
+      if (!availableObjectFilenames.includes(referencePreviewFilename)) {
+        await ensureObjectCatalogLoadedForPreset({ force: true });
+      }
+      if (availableObjectFilenames.includes(referencePreviewFilename)) {
+        const objectRef = ref(storage, `users/${userEmail}/objects/${referencePreviewFilename}`);
+        referenceUrl = await getDownloadURL(objectRef);
       }
     }
     if (referenceUrl) {
@@ -1121,17 +1116,6 @@ function initializeSimulation() {
       setSimulationStatus(`${prefix}Could not load scene objects into Sigma. Check object uploads and conversion availability.`, 'error');
     }
   }
-
-  document.getElementById('show-starting-scene')?.addEventListener('click', async () => {
-    try {
-      if (!auth.currentUser) throw new Error('Sign in before loading the starting scene.');
-      const config = await readApiResponse(await fetchApi('/api/blender/scene-config'), 'Scene configuration');
-      // This explicit action replaces Sigma's contents, not any saved asset.
-      await applyScenePresetObjectsToSigma(config, { referenceOnly: false });
-    } catch (error) {
-      setSimulationStatus(`Starting scene unavailable: ${error.message || error}`, 'error');
-    }
-  });
 
   async function resolveStoragePathUrl(storagePath) {
     if (!storagePath) throw new Error('Missing storage path for simulation result');
