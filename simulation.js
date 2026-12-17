@@ -1038,6 +1038,7 @@ function initializeSimulation() {
     await ensureObjectCatalogLoadedForPreset();
 
     const loaded = [];
+    let avatarLoadedWithoutSeatedPose = false;
     for (const entry of dedupedEntries) {
       try {
         const resolved = await resolveRenderableObjectUrl(userEmail, entry.name);
@@ -1049,9 +1050,27 @@ function initializeSimulation() {
       }
     }
 
+    if (posePreviewUnavailable && avatarFilename) {
+      try {
+        const resolvedAvatar = await resolveRenderableObjectUrl(userEmail, avatarFilename);
+        if (resolvedAvatar?.url && resolvedAvatar.filename) {
+          await loadObjectInSigma(resolvedAvatar.url, resolvedAvatar.filename, {
+            transform: avatarTransform || { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+            fitView: false,
+          });
+          loaded.push(resolvedAvatar.filename);
+          avatarLoadedWithoutSeatedPose = true;
+        }
+      } catch (error) {
+        console.warn('[simulation] skipped avatar fallback load', { name: avatarFilename, error: error?.message || error });
+      }
+    }
+
     if (loaded.length) {
       const suffix = posePreviewUnavailable
-        ? ' The seated avatar pose preview is unavailable, so only non-pose objects were loaded.'
+        ? (avatarLoadedWithoutSeatedPose
+          ? ' The seated avatar pose preview is unavailable, so Ava was loaded without the baked seated pose.'
+          : ' The seated avatar pose preview is unavailable, so only non-pose objects were loaded.')
         : '';
       setSimulationStatus(`Loaded ${loaded.length} preset scene object${loaded.length === 1 ? '' : 's'} into Sigma.${suffix}`, 'info');
       return;
