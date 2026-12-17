@@ -653,8 +653,8 @@ function initializeSimulation() {
     simulationSceneSummary.textContent = `Ava uses ${defaultSimulationBlendFilename} plus ${objectCount} loaded scene object${objectCount === 1 ? '' : 's'}: ${preview}${suffix}.`;
   }
 
-  async function ensureObjectCatalogLoadedForPreset() {
-    if (availableObjectFilenames.length) return;
+  async function ensureObjectCatalogLoadedForPreset({ force = false } = {}) {
+    if (!force && availableObjectFilenames.length) return;
     const userEmail = normalizeUserKey(auth.currentUser?.email);
     if (!userEmail) return;
     await loadObjectsList(userEmail);
@@ -980,9 +980,14 @@ function initializeSimulation() {
       if (location.hostname === '127.0.0.1') {
         const response = await fetch('/local/reference-preview', { method: 'HEAD' });
         if (response.ok) referenceUrl = '/local/reference-preview';
-      } else if (availableObjectFilenames.includes(referencePreviewFilename)) {
-        const objectRef = ref(storage, `users/${userEmail}/objects/${referencePreviewFilename}`);
-        referenceUrl = await getDownloadURL(objectRef);
+      } else {
+        if (!availableObjectFilenames.includes(referencePreviewFilename)) {
+          await ensureObjectCatalogLoadedForPreset({ force: true });
+        }
+        if (availableObjectFilenames.includes(referencePreviewFilename)) {
+          const objectRef = ref(storage, `users/${userEmail}/objects/${referencePreviewFilename}`);
+          referenceUrl = await getDownloadURL(objectRef);
+        }
       }
     }
     if (referenceUrl) {
