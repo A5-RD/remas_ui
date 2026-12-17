@@ -1058,11 +1058,27 @@ function initializeSimulation() {
     }
 
     // Fallback for environments where preset resolution/conversion is unavailable.
+    const rankFallbackFilename = (name) => {
+      const lower = String(name || '').toLowerCase();
+      if (lower === referencePreviewFilename) return 100;
+      if (lower.includes('piano') || lower.includes('grand_piano') || lower.includes('bench') || lower.includes('keys')) return 0;
+      if (lower.includes('ava') || lower.includes('avatar')) return 3;
+      return 2;
+    };
+    const presetPreferredNames = dedupedEntries.map((entry) => resolvePresetObjectFilename(entry.name) || entry.name)
+      .filter(Boolean);
     const fallbackCandidates = availableObjectFilenames.filter((name) => {
       const ext = (name.split('.').pop() || '').toLowerCase();
       return RENDERABLE_EXTS.has(ext);
+    }).sort((a, b) => {
+      const rankDiff = rankFallbackFilename(a) - rankFallbackFilename(b);
+      if (rankDiff) return rankDiff;
+      const aPreset = presetPreferredNames.some((candidate) => String(candidate).toLowerCase() === String(a).toLowerCase()) ? 0 : 1;
+      const bPreset = presetPreferredNames.some((candidate) => String(candidate).toLowerCase() === String(b).toLowerCase()) ? 0 : 1;
+      if (aPreset !== bPreset) return aPreset - bPreset;
+      return String(a).localeCompare(String(b));
     });
-    for (const filename of fallbackCandidates.slice(0, 3)) {
+    for (const filename of fallbackCandidates.slice(0, 6)) {
       try {
         const objectRef = ref(storage, `users/${userEmail}/objects/${filename}`);
         const url = await getDownloadURL(objectRef);
@@ -2076,13 +2092,18 @@ function initializeSimulation() {
     downloadURL = safeResultUrl(downloadURL);
     const requestId = ++lastSigmaRequestId;
     return new Promise((resolve, reject) => {
+      const lower = String(filename || '').toLowerCase();
+      let timeoutMs = 90000;
+      if (filename === referencePreviewFilename) timeoutMs = 180000;
+      else if (lower.includes('ava') || lower.includes('avatar')) timeoutMs = 240000;
+      else if (lower.includes('piano') || lower.includes('grand_piano')) timeoutMs = 150000;
       const timeoutId = window.setTimeout(() => {
         pendingSigmaLoadResolvers.delete(requestId);
         const queuedIndex = pendingSigmaModels.findIndex((entry) => entry.requestId === requestId);
         if (queuedIndex !== -1) pendingSigmaModels.splice(queuedIndex, 1);
         document.getElementById('sigma-iframe')?.contentWindow?.postMessage({ type: 'cancel-model-load', requestId }, window.location.origin);
         reject(new Error(`Timed out loading ${filename} in Sigma`));
-      }, filename === referencePreviewFilename ? 180000 : 45000);
+      }, timeoutMs);
       pendingSigmaLoadResolvers.set(requestId, {
         resolve: () => { window.clearTimeout(timeoutId); resolve(); },
         reject: (error) => { window.clearTimeout(timeoutId); reject(error); },
