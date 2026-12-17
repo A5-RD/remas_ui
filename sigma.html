@@ -169,6 +169,7 @@
     const objLoader = new OBJLoader();
 
     const loadedModels = new Map();
+    const activeModelLoads = new Map();
     let liveRequestId = null;
     function reportLive(requestId, level, message) {
       window.parent.postMessage({ type: 'sigma-live-status', requestId, level, message }, window.location.origin);
@@ -287,11 +288,35 @@
 
     function loadModelFromURL(url, filename, options = null, requestId = null) {
       const ext = filename.split('.').pop().toLowerCase();
+      const request = { cancelled: false };
+      const replaceSnapshot = new Map((options?.replaceFilenames || []).map((name) => [name, loadedModels.get(name)]));
+      if (requestId != null) activeModelLoads.set(requestId, request);
 
       loadingOverlay.style.display = 'block';
+      loadingOverlay.textContent = `Loading ${filename}…`;
       setStatus(`Loading ${filename}…`);
 
+      const progress = (event) => {
+        if (request.cancelled) return;
+        const detail = event.lengthComputable && event.total
+          ? `${Math.round(event.loaded / event.total * 100)}% downloaded`
+          : `${(event.loaded / 1048576).toFixed(1)} MiB downloaded`;
+        const message = event.lengthComputable && event.loaded >= event.total
+          ? `Download complete; processing ${filename}…`
+          : `Loading ${filename}: ${detail}`;
+        loadingOverlay.textContent = message;
+        window.parent.postMessage({ type: 'sigma-model-progress', requestId, filename, message }, window.location.origin);
+      };
+
       const onLoad = (object) => {
+        if (request.cancelled) return;
+        if (requestId != null) activeModelLoads.delete(requestId);
+        if (options?.onlyIfEmpty && loadedModels.size) {
+          loadingOverlay.style.display = 'none';
+          window.parent.postMessage({ type: 'sigma-model-error', requestId, filename,
+            detail: 'The scene changed while the preview was loading; existing models were preserved.' }, window.location.origin);
+          return;
+        }
         if (options?.replaceScene) {
           for (const model of loadedModels.values()) {
             livePreview.modelRemoved(model);
@@ -299,6 +324,15 @@
           }
           loadedModels.clear();
           modelListEl.textContent = '';
+        }
+        for (const [name, original] of replaceSnapshot) {
+          if (!original || loadedModels.get(name) !== original) continue;
+          livePreview.modelRemoved(original);
+          scene.remove(original);
+          loadedModels.delete(name);
+          for (const tag of modelListEl.children) {
+            if (tag.dataset.filename === name) tag.remove();
+          }
         }
         const previous = loadedModels.get(filename);
         if (previous) {
@@ -335,6 +369,8 @@
       };
 
       const onError = (err) => {
+        if (request.cancelled) return;
+        if (requestId != null) activeModelLoads.delete(requestId);
         console.error('Model load error:', err);
         loadingOverlay.style.display = 'none';
         setStatus(`Failed to load: ${filename}`);
@@ -349,17 +385,11 @@
       };
 
       if (ext === 'glb' || ext === 'gltf') {
-        gltfLoader.load(url, (gltf) => onLoad(gltf.scene), undefined, onError);
+        gltfLoader.load(url, (gltf) => onLoad(gltf.scene), progress, onError);
       } else if (ext === 'obj') {
-        objLoader.load(url, onLoad, undefined, onError);
+        objLoader.load(url, onLoad, progress, onError);
       } else {
-        loadingOverlay.style.display = 'none';
-        setStatus(`.${ext} not supported in browser. Upload .glb, .gltf, or .obj`);
-        window.parent.postMessage({
-          type: 'sigma-status',
-          level: 'error',
-          message: `Unsupported extension .${ext}`,
-        }, window.location.origin);
+        onError(new Error(`.${ext} not supported in browser. Upload .glb, .gltf, or .obj`));
       }
     }
 
@@ -369,6 +399,15 @@
     // Receive model from parent (simulation.js)
     window.addEventListener('message', (event) => {
       if (event.source !== window.parent || event.origin !== window.location.origin) return;
+      if (event.data?.type === 'cancel-model-load') {
+        const request = activeModelLoads.get(event.data.requestId);
+        if (request) {
+          request.cancelled = true;
+          activeModelLoads.delete(event.data.requestId);
+          if (!activeModelLoads.size) loadingOverlay.style.display = 'none';
+        }
+        return;
+      }
       if (event.data?.type === 'remove-model') {
         const name = event.data.filename;
         const model = loadedModels.get(name);

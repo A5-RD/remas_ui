@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="styles.css?v=20261111d" />
   <script src="page-resources.js"></script>
   <!-- Simulation logic -->
-  <script type="module" src="simulation.js?v=20261215reference-frame1"></script>
+  <script type="module" src="simulation.js?v=20261215seated-scene-fix"></script>
 
 </head>
 <body>
@@ -105,6 +105,7 @@
 
   <!-- Bottom Right Tabs -->
   <div id="tabs">
+    <button id="show-starting-scene" type="button" title="Replace the Sigma preview with the preset starting scene">Show starting scene</button>
     <button id="psi-btn" class="tab-btn selected">Ψ</button>
     <button id="sigma-btn" class="tab-btn">Σ</button>
   </div>
@@ -118,7 +119,7 @@
       </div>
 
       <div id="sigma-container" class="simulation-container">
-        <iframe id="sigma-iframe" src="sigma.html?v=20261215reference-frame1" frameborder="0" scrolling="no" width="100%" height="100%"></iframe>
+        <iframe id="sigma-iframe" src="sigma.html?v=20261215seated-scene-fix" frameborder="0" scrolling="no" width="100%" height="100%"></iframe>
       </div>
     </div>
   </div>
@@ -159,7 +160,7 @@
           <input id="simulation-scene-config" type="file" accept=".json,application/json">
           <small id="simulation-scene-upload-status" role="status" aria-live="polite">Leave empty to reuse your saved configuration or the default.</small>
         </div>
-        <div class="simulation-field">Uploading a memories ZIP replaces all Maps in the active memories folder (Firebase when deployed, local files in local mode); it does not merge them. The ZIP is also saved as the snapshot used for this render. The scene JSON chooses the starting memory; otherwise the first filename in sorted ZIP order is used. JSON and ZIP uploads are saved separately, even if a later step fails. N/A repeats a rendered clip; it is not continuous simulation or streaming. Sigma object transforms override matching scene configuration transforms.</div>
+        <div class="simulation-field">Uploading a memories ZIP replaces all Maps in the active memories folder (Firebase when deployed, local files in local mode); it does not merge them. The ZIP is also saved as the snapshot used for this render. The scene JSON chooses the starting memory; otherwise the first filename in sorted ZIP order is used. JSON and ZIP uploads are saved separately, even if a later step fails. N/A repeats a rendered clip; it is not continuous simulation or streaming. The server-owned preset determines starting object placement and Ava's pose. Sigma is a separate preview.</div>
         <div style="display:none">
         <label class="simulation-field">
           <span>Simulation avatar</span>
@@ -189,7 +190,7 @@
         <div class="simulation-field">
           <label for="simulation-scene-config">Initial scene configuration (JSON)</label>
           <button id="simulation-scene-upload" type="button">Upload scene configuration</button>
-          <small>Sigma object transforms override matching uploaded object transforms. The uploaded scene is not applied in Sigma's live preview.</small>
+          <small>Server-owned object presets determine the starting pose and placement. Sigma is a separate preview.</small>
         </div>
         <label class="simulation-field">
           <span>Scene prompt (optional)</span>

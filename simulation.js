@@ -573,7 +573,7 @@ function initializeSimulation() {
           }));
       fillCameraPresetOptions(payload?.default || simulationCameraPresetSelect.value || defaultCameraPresetId);
       sceneConfigStatus.textContent = payload.source === 'uploaded'
-        ? 'Using your uploaded scene configuration for Blender renders.'
+        ? 'Using uploaded camera and simulation settings. Object placement and avatar posture come from the server presets.'
         : 'Using the default scene configuration.';
       return payload;
     } catch (error) {
@@ -609,7 +609,7 @@ function initializeSimulation() {
         sceneConfigStatus.textContent = 'Scene configuration saved. Loading objects into Sigma…';
         await applyScenePresetObjectsToSigma(configPayload);
         if (auth.currentUser !== user) return;
-        sceneConfigStatus.textContent = 'Scene configuration saved and objects loaded in Sigma.';
+        sceneConfigStatus.textContent = 'Scene configuration saved. Object placement and avatar posture come from the server presets.';
       }
     } catch (error) {
       if (auth.currentUser === user) sceneConfigStatus.textContent = error.message;
@@ -725,13 +725,21 @@ function initializeSimulation() {
   }
 
   let localSeatedPreviewStarted = false;
+  let referencePreviewLoading = false;
   async function initializeLocalSeatedPreview() {
-    if (!isLocal || localSeatedPreviewStarted || simulationSession || !auth.currentUser) return;
+    if (localSeatedPreviewStarted || referencePreviewLoading || simulationSession || !auth.currentUser) return;
     localSeatedPreviewStarted = true;
     const user = auth.currentUser;
     try {
       const state = await requestSigmaSceneState();
-      if (state.length || auth.currentUser !== user || simulationSession) return;
+      if (referencePreviewLoading) { localSeatedPreviewStarted = false; return; }
+      if (state.length || auth.currentUser !== user || simulationSession) {
+        if (state.length && !state.some((item) => item.filename === referencePreviewFilename)) {
+          localSeatedPreviewStarted = false;
+          setSimulationStatus('Sigma contains separately loaded objects, not the preset starting pose. Use “Show starting scene” to see the seated reference.', 'info');
+        }
+        return;
+      }
       const config = await readApiResponse(await fetchApi('/api/blender/scene-config'), 'Scene configuration');
       const preset = Array.isArray(config.presets) && config.presets.find((entry) => entry.id === config.default);
       if (!preset || !isReferenceScene(preset.initial_scene)) {
@@ -739,8 +747,21 @@ function initializeSimulation() {
         return;
       }
       const current = await requestSigmaSceneState();
+      if (referencePreviewLoading) { localSeatedPreviewStarted = false; return; }
       if (current.length || auth.currentUser !== user || simulationSession) return;
-      await applyScenePresetObjectsToSigma(config, { referenceOnly: true });
+      try {
+        await applyScenePresetObjectsToSigma(config, { referenceOnly: true });
+      } catch (error) {
+        const message = String(error?.message || error || '');
+        if (/seated reference asset is not available/i.test(message)) {
+          await applyScenePresetObjectsToSigma(config, { referenceOnly: false, preserveExisting: true });
+          if (!simulationSession) {
+            setSimulationStatus('Loaded preset scene objects into Sigma. The seated avatar pose preview is unavailable on this server.', 'info');
+          }
+        } else {
+          throw error;
+        }
+      }
     } catch (error) {
       localSeatedPreviewStarted = false;
       console.warn('[simulation] seated preview unavailable', error);
@@ -941,7 +962,7 @@ function initializeSimulation() {
     return null;
   }
 
-  async function applyScenePresetObjectsToSigma(config, { referenceOnly = false } = {}) {
+  async function applyScenePresetObjectsToSigma(config, { referenceOnly = false, preserveExisting = false, replaceFilenames = null } = {}) {
     const userEmail = normalizeUserKey(auth.currentUser?.email);
     if (!userEmail || !config || typeof config !== 'object') return;
 
@@ -965,21 +986,29 @@ function initializeSimulation() {
       }
     }
     if (referenceUrl) {
-      sigmaBtn.click();
-      await loadObjectInSigma(referenceUrl, referencePreviewFilename, {
-        transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
-        fitView: false, referenceCamera: true, replaceScene: true,
-      });
-      setSimulationStatus('Loaded the static reference first-frame scene into Sigma; it is not an animated rig.', 'info');
+      if (referencePreviewLoading) return;
+      referencePreviewLoading = true;
+      try {
+        sigmaBtn.click();
+        if (!simulationSession) setSimulationStatus('Loading the seated preview into Sigma. The model is large; download and processing may take time.', 'info');
+        await loadObjectInSigma(referenceUrl, referencePreviewFilename, {
+          transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+          fitView: false, referenceCamera: true, replaceScene: !replaceFilenames,
+          replaceFilenames, onlyIfEmpty: referenceOnly || preserveExisting,
+        });
+        if (!simulationSession) setSimulationStatus('Loaded the static reference first-frame scene into Sigma; it is not an animated rig.', 'info');
+      } finally {
+        referencePreviewLoading = false;
+      }
       return;
     }
     if (referenceOnly) throw new Error('The seated reference asset is not available on this server');
-    if (initialScene.avatar_pose) {
+    const posePreviewUnavailable = Boolean(initialScene.avatar_pose);
+    if (posePreviewUnavailable) {
       document.getElementById('sigma-iframe')?.contentWindow?.postMessage({
         type: 'remove-model', filename: referencePreviewFilename,
       }, window.location.origin);
-      setSimulationStatus('The static Sigma preview is unavailable for this posture; Blender will use the object preset.', 'info');
-      return;
+      console.warn('[simulation] static seated preview unavailable; loading non-pose scene objects instead');
     }
     const objectEntries = Object.entries(initialScene.objects || {})
       .map(([name, transform]) => ({ name, transform: sanitizeInitialSceneTransform(transform) }))
@@ -987,7 +1016,7 @@ function initializeSimulation() {
 
     const avatarTransform = sanitizeInitialSceneTransform(initialScene.avatar);
     const avatarFilename = resolvePresetAvatarFilename();
-    if (avatarFilename) {
+    if (avatarFilename && !posePreviewUnavailable) {
       objectEntries.unshift({
         name: avatarFilename,
         transform: avatarTransform || { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
@@ -1021,7 +1050,10 @@ function initializeSimulation() {
     }
 
     if (loaded.length) {
-      setSimulationStatus(`Loaded ${loaded.length} preset scene object${loaded.length === 1 ? '' : 's'} into Sigma.`, 'info');
+      const suffix = posePreviewUnavailable
+        ? ' The seated avatar pose preview is unavailable, so only non-pose objects were loaded.'
+        : '';
+      setSimulationStatus(`Loaded ${loaded.length} preset scene object${loaded.length === 1 ? '' : 's'} into Sigma.${suffix}`, 'info');
       return;
     }
 
@@ -1043,9 +1075,23 @@ function initializeSimulation() {
     if (loaded.length) {
       setSimulationStatus(`Loaded ${loaded.length} scene object${loaded.length === 1 ? '' : 's'} into Sigma (fallback).`, 'info');
     } else {
-      setSimulationStatus('Could not load scene objects into Sigma. Check object uploads and conversion availability.', 'error');
+      const prefix = posePreviewUnavailable
+        ? 'The seated avatar pose preview is unavailable on this server. '
+        : '';
+      setSimulationStatus(`${prefix}Could not load scene objects into Sigma. Check object uploads and conversion availability.`, 'error');
     }
   }
+
+  document.getElementById('show-starting-scene')?.addEventListener('click', async () => {
+    try {
+      if (!auth.currentUser) throw new Error('Sign in before loading the starting scene.');
+      const config = await readApiResponse(await fetchApi('/api/blender/scene-config'), 'Scene configuration');
+      // This explicit action replaces Sigma's contents, not any saved asset.
+      await applyScenePresetObjectsToSigma(config, { referenceOnly: false });
+    } catch (error) {
+      setSimulationStatus(`Starting scene unavailable: ${error.message || error}`, 'error');
+    }
+  });
 
   async function resolveStoragePathUrl(storagePath) {
     if (!storagePath) throw new Error('Missing storage path for simulation result');
@@ -1163,7 +1209,7 @@ function initializeSimulation() {
       check();
       if (configFile) {
         sceneConfigInput.value = '';
-        sceneConfigStatus.textContent = 'Scene configuration saved. ZIP uploads and renders are separate.';
+        sceneConfigStatus.textContent = 'Scene configuration saved. Object placement and avatar posture come from the server presets; ZIP uploads and renders are separate.';
       }
       if (zipFile) {
         setSimulationStatus('Validating and uploading memory ZIP…', 'info');
@@ -1185,13 +1231,28 @@ function initializeSimulation() {
       const startMemory = settings.start_memory_filename || [...names].sort()[0];
       if (!names.includes(startMemory)) throw new Error(`Starting memory ${startMemory} is not in the ZIP.`);
       const repeat = settings.duration_seconds === 'N/A';
-      await applyScenePresetObjectsToSigma(config);
       check();
       setSimulationStatus(`Preparing the scene for ${startMemory}…`, 'info');
       const sceneState = await requestSigmaSceneState();
       check();
       latestSigmaSceneState = sceneState;
       updateSimulationSceneSummary(latestSigmaSceneState);
+
+      // A standing avatar separately loaded into Sigma is not the render pose.
+      // Replace only the matching preview models, preserving unrelated objects.
+      const currentPreset = Array.isArray(config.presets) && config.presets.find((item) => item.id === config.default);
+      const currentReferenceMatches = currentPreset && isReferenceScene(currentPreset.initial_scene) &&
+        await matchesReferencePose(currentPreset.initial_scene?.avatar_pose);
+      check();
+      if (!currentReferenceMatches || !sceneState.some((item) => item.filename === referencePreviewFilename)) {
+        const presetStems = new Set(collectPresetSceneObjects(config).map((item) => sceneFilenameStem(item.filename)));
+        const replaceFilenames = sceneState.filter((item) => isAvatarSceneObject(item.filename) ||
+          presetStems.has(sceneFilenameStem(item.filename))).map((item) => item.filename);
+        void applyScenePresetObjectsToSigma(config, { replaceFilenames }).catch((error) => {
+          console.warn('[simulation] Sigma preview could not be loaded', error);
+          if (!simulationSession) setSimulationStatus(`Sigma preview unavailable: ${error.message || error}`, 'error');
+        });
+      }
 
       const simulationSceneObjects = mergeSceneObjectsForSimulation(config, sceneState);
 
@@ -1212,6 +1273,8 @@ function initializeSimulation() {
       simulationRunVideo.src = safeResultUrl(videoUrl);
       simulationRunVideo.loop = repeat;
       simulationRunVideo.style.display = 'block';
+      // The video lives inside this modal; otherwise the user only sees Sigma.
+      simulationRunModal.style.display = 'flex';
       simulationRunVideo.onerror = () => {
         if (session.token !== simulationSessionToken || session.controller.signal.aborted || auth.currentUser !== user) return;
         simulationRunStop.disabled = true;
@@ -1943,6 +2006,13 @@ function initializeSimulation() {
       return;
     }
 
+    if (event.data?.type === 'sigma-model-progress') {
+      if (pendingSigmaLoadResolvers.has(event.data.requestId) && !simulationSession) {
+        setSimulationStatus(String(event.data.message || 'Loading model into Sigma…'), 'info');
+      }
+      return;
+    }
+
     if (event.data?.type === 'sigma-status') {
       if (event.data.level === 'error') {
         console.error('[sigma]', event.data.message, event.data.detail || '');
@@ -2008,6 +2078,9 @@ function initializeSimulation() {
     return new Promise((resolve, reject) => {
       const timeoutId = window.setTimeout(() => {
         pendingSigmaLoadResolvers.delete(requestId);
+        const queuedIndex = pendingSigmaModels.findIndex((entry) => entry.requestId === requestId);
+        if (queuedIndex !== -1) pendingSigmaModels.splice(queuedIndex, 1);
+        document.getElementById('sigma-iframe')?.contentWindow?.postMessage({ type: 'cancel-model-load', requestId }, window.location.origin);
         reject(new Error(`Timed out loading ${filename} in Sigma`));
       }, filename === referencePreviewFilename ? 180000 : 45000);
       pendingSigmaLoadResolvers.set(requestId, {

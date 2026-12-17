@@ -42,6 +42,7 @@ function harness() {
     simulationSession: null, simulationSessionToken: 0, modalOpenToken: 0,
     simulationRunModal: { style: {}, classList: { remove() {} } }, simulationRunVideo: video,
     simulationRunProgress: { hidden: true }, simulationRunElapsed: {},
+    rightPanelSimProgress: null, rightPanelSimElapsed: null,
     simulationRunSubmit: {}, simulationRunPlay: {}, simulationRunLive: {}, simulationRunRefresh: {}, simulationRunStop: {},
     memoryZipInput: { files: [{ name: 'memory.zip' }], value: 'selected' },
     sceneConfigInput: { files: [{ name: 'scene.json' }], value: 'selected' },
@@ -50,6 +51,14 @@ function harness() {
     setSimulationStatus(message, tone) { c.status = message; c.tone = tone; },
     refreshSimulationRunOptions() {}, loadCameraPresets: async () => {},
     requestSigmaSceneState: async () => [], updateSimulationSceneSummary() {},
+    applyScenePresetObjectsToSigma: async () => {},
+    mergeSceneObjectsForSimulation: (_config, state) => state,
+    referencePreviewFilename: 'ava_piano_reference_frame1.glb',
+    collectPresetSceneObjects: () => [], sceneFilenameStem: value => value,
+    isAvatarSceneObject: name => String(name || '').includes('ava'),
+    isReferenceScene: () => true, matchesReferencePose: async () => true,
+    safeResultUrl: value => value,
+    loadUserFiles: async () => {}, psiFrame: { contentWindow: { postMessage() {} } },
     resolveStoragePathUrl: async () => 'fallback',
     document: { getElementById: () => null }, window: { location: { origin: '' } },
     console: { error() {}, warn() {} }, clearTimeout,
@@ -94,6 +103,7 @@ test('uploads raw files to authoritative validation endpoints and renders select
   assert.equal(renders(requests)[0].body.duration_seconds, null);
   assert.equal(video.loop, true);
   assert.equal(video.playCount, 1);
+  assert.equal(c.simulationRunModal.style.display, 'flex');
   assert.equal(c.simulationRunStop.disabled, false);
   assert.equal(c.simulationRunProgress.hidden, true);
   assert.equal(c.progressTick, null);
@@ -115,6 +125,46 @@ test('waiting for rendering shows indeterminate elapsed progress and clears it o
   pending.resolve(response({ url: 'old-video' }));
   await run;
   assert.match(c.status, /Stopped/);
+});
+
+test('slow Sigma preview does not block the render request', async () => {
+  const { c, requests } = harness();
+  const preview = deferred();
+  c.applyScenePresetObjectsToSigma = () => preview.promise;
+  await c.run();
+  assert.equal(renders(requests).length, 1);
+  preview.resolve();
+});
+
+test('play replaces a standing avatar preview without replacing unrelated objects', async () => {
+  const { c } = harness();
+  const calls = [];
+  c.requestSigmaSceneState = async () => [{ filename: 'ava_standing.glb' }, { filename: 'chair.glb' }];
+  c.applyScenePresetObjectsToSigma = async (_config, options) => calls.push(options);
+  await c.run();
+  assert.deepEqual(Array.from(calls[0].replaceFilenames), ['ava_standing.glb']);
+  assert.equal(c.simulationRunModal.style.display, 'flex');
+});
+
+test('play does not reload an already displayed seated reference', async () => {
+  const { c, config } = harness();
+  config.presets = [{ id: 'frame', initial_scene: {} }];
+  let calls = 0;
+  c.requestSigmaSceneState = async () => [{ filename: c.referencePreviewFilename }];
+  c.applyScenePresetObjectsToSigma = async () => { calls++; };
+  await c.run();
+  assert.equal(calls, 0);
+});
+
+test('play rechecks a displayed reference after the preset changes', async () => {
+  const { c, config } = harness();
+  config.presets = [{ id: 'frame', initial_scene: {} }];
+  c.isReferenceScene = () => false;
+  let calls = 0;
+  c.requestSigmaSceneState = async () => [{ filename: c.referencePreviewFilename }];
+  c.applyScenePresetObjectsToSigma = async () => { calls++; };
+  await c.run();
+  assert.equal(calls, 1);
 });
 
 test('render timeout explains failure and preserves saved snapshot', async () => {
@@ -231,7 +281,7 @@ test('auth callback cancels playback and clears private inputs on account change
   Object.assign(c, {
     sceneConfigUid: user.uid, sceneConfigRequest: 0, availableCameraPresets: [],
     simContainer: { style: {} }, onAuthStateChanged: (_auth, fn) => { callback = fn; },
-    loadUserFiles() {}, loadObjectsList() {},
+    loadUserFiles() {}, loadObjectsList() {}, normalizeUserKey: value => String(value || '').trim().toLowerCase(),
   });
   vm.runInContext(section('  onAuthStateChanged(auth, user => {', '  async function loadUserFiles('), c);
   const pending = deferred(), started = deferred();
