@@ -760,10 +760,10 @@ function initializeSimulation() {
         await applyScenePresetObjectsToSigma(config, { referenceOnly: true });
       } catch (error) {
         const message = String(error?.message || error || '');
-        if (/seated reference asset is not available/i.test(message)) {
+        if (/seated reference asset is not available|timed out loading ava_piano_reference_frame1\.glb/i.test(message)) {
           await applyScenePresetObjectsToSigma(config, { referenceOnly: false, preserveExisting: true });
           if (!simulationSession) {
-            setSimulationStatus('Loaded preset scene objects into Sigma. The seated avatar pose preview is unavailable on this server.', 'info');
+            setSimulationStatus('Loaded preset scene objects into Sigma. The seated avatar pose preview is unavailable or timed out on this server.', 'info');
           }
         } else {
           throw error;
@@ -1004,10 +1004,15 @@ function initializeSimulation() {
           replaceFilenames, onlyIfEmpty: referenceOnly || preserveExisting,
         });
         if (!simulationSession) setSimulationStatus('Loaded the static reference first-frame scene into Sigma; it is not an animated rig.', 'info');
+        return;
+      } catch (error) {
+        const detail = String(error?.message || error || 'unknown error');
+        console.warn('[simulation] seated reference preview load failed; falling back to preset objects', detail);
+        if (referenceOnly) throw error;
+        if (!simulationSession) setSimulationStatus(`Seated preview load failed (${detail}). Falling back to preset scene objects…`, 'info');
       } finally {
         referencePreviewLoading = false;
       }
-      return;
     }
     if (referenceOnly) throw new Error('The seated reference asset is not available on this server');
     const posePreviewUnavailable = Boolean(initialScene.avatar_pose);
@@ -2113,7 +2118,7 @@ function initializeSimulation() {
     return new Promise((resolve, reject) => {
       const lower = String(filename || '').toLowerCase();
       let timeoutMs = 90000;
-      if (filename === referencePreviewFilename) timeoutMs = 180000;
+      if (filename === referencePreviewFilename) timeoutMs = 300000;
       else if (lower.includes('ava') || lower.includes('avatar')) timeoutMs = 240000;
       else if (lower.includes('piano') || lower.includes('grand_piano')) timeoutMs = 150000;
       const timeoutId = window.setTimeout(() => {
