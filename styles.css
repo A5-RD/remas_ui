@@ -834,12 +834,18 @@ body, html {
 #simulation-run-progress small { color: #aab8bf; }
 
 #simulation-run-video {
-  display: none !important;
   width: 100%;
   max-height: 280px;
   border-radius: 8px;
   background: #000;
   border: 1px solid #333;
+}
+
+#simulation-playback-clock {
+  color: #a7ebff;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 #simulation-inline-playback {

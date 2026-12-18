@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Simulation</title>
-  <link rel="stylesheet" href="styles.css?v=20261111d" />
+  <link rel="stylesheet" href="styles.css?v=20261218playback-clock" />
   <script src="page-resources.js"></script>
   <!-- Simulation logic -->
-  <script type="module" src="simulation.js?v=20261215seated-scene-fix"></script>
+  <script type="module" src="simulation.js?v=20261218playback-clock"></script>
 
 </head>
 <body>
@@ -32,6 +32,7 @@
     <div id="right-panel-toolbar">
       <button id="start" type="button" aria-label="Start simulation" title="Start simulation"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M7 3v18l14-9z"/></svg></button>
       <button id="stop" type="button" aria-label="Stop simulation" title="Stop simulation"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><rect x="6" y="6" width="12" height="12" fill="currentColor"/></svg></button>
+      <span id="simulation-playback-clock" role="timer" title="Rendered clip playback time; pauses during buffering">Clip time 0:00</span>
     </div>
 
     <div id="right-panel-sim-status" data-tone="info" style="margin:8px 10px 0; border:1px solid #2b5563; border-radius:8px; background:rgba(0, 208, 255, 0.08); color:#a7ebff; padding:8px; font-size:12px;">
@@ -120,6 +121,9 @@
       <div id="sigma-container" class="simulation-container">
         <iframe id="sigma-iframe" src="sigma.html?v=20261215seated-scene-fix" frameborder="0" scrolling="no" width="100%" height="100%"></iframe>
       </div>
+      <div id="simulation-inline-playback" hidden>
+        <video id="simulation-run-video" controls playsinline style="display:none;"></video>
+      </div>
     </div>
   </div>
   
@@ -205,7 +209,6 @@
           <progress aria-label="Simulation request in progress"></progress>
           <small>Time remaining is unknown. The bar does not show percentage completed.</small>
         </div>
-        <video id="simulation-run-video" controls playsinline style="display:none;"></video>
       </div>
       <div id="simulation-run-modal-footer" style="flex-wrap:wrap;">
         <button id="simulation-run-refresh" type="button" style="display:none">Refresh Lists</button>

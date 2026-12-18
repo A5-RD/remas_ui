@@ -13,12 +13,12 @@ function section(start, end) {
   return source.slice(first, last);
 }
 const code = [
-  section('  function setSimulationBusy(', '  function readSimulationSettings('),
+  section('  function updatePlaybackClock(', '  function readSimulationSettings('),
   section('  async function readApiResponse(', '  async function postSimulationJson('),
   section('  async function openSimulationRunModal(', '  async function requestSigmaSceneState('),
   section('  function validateSnapshot(', '  async function runLiveRigPreview('),
   section('  async function runAvaSimulation(', '  function playBufferedVideo('),
-].join('\n') + '\nthis.run = runAvaSimulation; this.open = openSimulationRunModal; this.stop = stopSimulation;';
+].join('\n') + '\nthis.run = runAvaSimulation; this.open = openSimulationRunModal; this.stop = stopSimulation; this.pauseOrStop = stopOrPauseSimulation; this.resume = resumeRenderedPlayback; this.startClock = startPlaybackClock; this.pauseClock = pausePlaybackClock;';
 
 const snapshot = (id = 'a') => ({ memory_snapshot_id: id.repeat(64), filenames: ['zzzzz10001.json', 'rootm10001.json'] });
 const response = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(data) });
@@ -41,6 +41,8 @@ function harness() {
     auth: { currentUser: user }, apiBase: '', crypto: { randomUUID: () => 'test' }, DOMException, AbortController,
     simulationSession: null, simulationSessionToken: 0, modalOpenToken: 0,
     latestSimulationVideo: null,
+    playbackElapsedMs: 0, playbackStartedAt: null, playbackClockTimer: null,
+    playbackClock: {}, inlinePlayback: { hidden: true },
     simulationRunModal: { style: {}, classList: { remove() {} } }, simulationRunVideo: video,
     simulationRunProgress: { hidden: true }, simulationRunElapsed: {},
     rightPanelSimProgress: null, rightPanelSimElapsed: null,
@@ -103,12 +105,12 @@ test('uploads raw files to authoritative validation endpoints and renders select
   assert.equal(renders(requests)[0].body.memory_snapshot_id, snapshot().memory_snapshot_id);
   assert.equal(renders(requests)[0].body.duration_seconds, null);
   assert.equal(video.loop, true);
-  assert.equal(video.playCount || 0, 0);
+  assert.equal(video.playCount, 1);
   assert.notEqual(c.simulationRunModal.style.display, 'flex');
   assert.equal(c.simulationRunStop.disabled, false);
   assert.equal(c.simulationRunProgress.hidden, true);
   assert.equal(c.progressTick, null);
-  assert.match(c.status, /Open Play to view the video/);
+  assert.match(c.status, /Render finished/);
 });
 
 test('waiting for rendering shows indeterminate elapsed progress and clears it on stop', async () => {
@@ -245,14 +247,45 @@ test('stop during token retrieval prevents requests and stale UI updates', async
   assert.equal(video.style.display, 'none');
 });
 
-test('no autoplay when modal is hidden and stop keeps state consistent', async () => {
+test('completed video can be paused and resumed without losing its position', async () => {
   const { c, video } = harness();
   await c.run();
-  assert.equal(video.playCount || 0, 0);
-  c.stop();
-  assert.match(c.status, /Stopped/);
-  assert.equal(c.simulationRunStop.disabled, true);
-  assert.equal(video.src, '');
+  video.currentTime = 0.5;
+  c.pauseOrStop();
+  assert.match(c.status, /paused/);
+  assert.equal(video.src, 'video');
+  assert.equal(video.currentTime, 0.5);
+  await c.resume();
+  assert.equal(video.playCount, 2);
+  assert.equal(video.currentTime, 0.5);
+});
+
+test('playback clock excludes buffering and paused time', () => {
+  const { c } = harness();
+  let now = 1000;
+  c.Date = { now: () => now };
+  c.startClock();
+  now += 2200;
+  c.pauseClock();
+  assert.equal(c.playbackClock.textContent, 'Clip time 0:02');
+  now += 9000;
+  c.pauseClock();
+  assert.equal(c.playbackClock.textContent, 'Clip time 0:02');
+  c.startClock();
+  now += 1800;
+  c.pauseClock();
+  assert.equal(c.playbackClock.textContent, 'Clip time 0:04');
+});
+
+test('existing scene is accepted without a scene configuration upload', async () => {
+  const { c, requests } = harness();
+  c.sceneConfigInput.files = [];
+  c.memoryZipInput.files = [];
+  c.requestSigmaSceneState = async () => [{ filename: 'chair.glb', position: [1, 2, 3] }];
+  await c.run();
+  assert.ok(requests.some(r => r.url.endsWith('scene-config') && !r.method));
+  assert.ok(!requests.some(r => r.url.endsWith('scene-config') && r.method === 'PUT'));
+  assert.equal(renders(requests)[0].body.scene_objects[0].filename, 'chair.glb');
 });
 
 test('auth change while token or render is pending suppresses stale work', async () => {
@@ -318,7 +351,7 @@ test('stale completion cannot alter a newer run', async () => {
 test('video failure and Sigma failure are surfaced', async () => {
   const a = harness();
   await a.c.run();
-  assert.match(a.c.status, /Open Play to view the video/);
+  assert.match(a.c.status, /Render finished/);
   assert.equal(a.c.simulationRunStop.disabled, false);
   a.video.error = {};
   a.video.onerror();
