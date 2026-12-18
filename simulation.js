@@ -370,10 +370,9 @@ function initializeSimulation() {
   let playbackStartedAt = null;
   let playbackClockTimer = null;
 
-  if (simulationRunPlay) {
-    simulationRunPlay.style.display = '';
-    simulationRunPlay.textContent = 'Render clip';
-  }
+  if (simulationRunSubmit) simulationRunSubmit.textContent = 'Simulate live';
+  if (simulationRunPlay) simulationRunPlay.style.display = 'none';
+  if (simulationRunLive) simulationRunLive.style.display = 'none';
 
   function updatePlaybackClock() {
     const elapsed = playbackElapsedMs + (playbackStartedAt === null ? 0 : Date.now() - playbackStartedAt);
@@ -493,7 +492,9 @@ function initializeSimulation() {
     latestSimulationVideo = null;
     resetPlaybackClock();
     setSimulationBusy(false);
-    setSimulationStatus('Stopped in the browser. A server render already started may continue.', 'info');
+    setSimulationStatus(session?.live
+      ? 'Live Sigma simulation stopped and pose restored.'
+      : 'Stopped in the browser. A server render already started may continue.', 'info');
   }
 
   function finishSimulationSession(session) {
@@ -737,7 +738,7 @@ function initializeSimulation() {
     }
     memoryZipInput.value = '';
     sceneConfigInput.value = '';
-    setSimulationStatus('Choose files to upload or reuse saved settings, then press Play for live Sigma motion or Render clip for server video.', 'info');
+    setSimulationStatus('Choose files to upload or reuse saved settings, then press Simulate live for in-scene motion in Sigma.', 'info');
     simulationRunModal.style.display = 'flex';
     const user = auth.currentUser;
     savedMemorySnapshot = null;
@@ -1585,8 +1586,6 @@ function initializeSimulation() {
     setSimulationStatus('Refreshing memories and .blend files…', 'info');
   });
   simulationRunSubmit?.addEventListener('click', runLiveRigPreview);
-  simulationRunPlay?.addEventListener('click', runAvaSimulation);
-  simulationRunLive?.addEventListener('click', playBufferedClips);
   simulationRunStop?.addEventListener('click', stopOrPauseSimulation);
 
 

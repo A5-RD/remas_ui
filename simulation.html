@@ -146,7 +146,7 @@
   <div id="simulation-run-modal" style="display:none;">
     <div id="simulation-run-modal-inner">
       <div id="simulation-run-modal-header">
-        <span>Run Ava Simulation</span>
+        <span>Run Ava Live Simulation</span>
         <button id="simulation-run-modal-close" class="simulation-run-close" type="button" aria-label="Close simulation dialog" title="Close">×</button>
       </div>
       <div id="simulation-run-modal-body">
@@ -160,7 +160,7 @@
           <input id="simulation-scene-config" type="file" accept=".json,application/json">
           <small id="simulation-scene-upload-status" role="status" aria-live="polite">Leave empty to reuse your saved configuration or the default.</small>
         </div>
-        <div class="simulation-field">Uploading a memories ZIP replaces all Maps in the active memories folder (Firebase when deployed, local files in local mode); it does not merge them. The ZIP is also saved as the snapshot used for this render. The scene JSON chooses the starting memory; otherwise the first filename in sorted ZIP order is used. JSON and ZIP uploads are saved separately, even if a later step fails. N/A repeats a rendered clip; it is not continuous simulation or streaming. The server-owned preset determines starting object placement and Ava's pose. Sigma is a separate preview.</div>
+        <div class="simulation-field">Uploading a memories ZIP replaces all Maps in the active memories folder (Firebase when deployed, local files in local mode); it does not merge them. The ZIP is also saved as the snapshot used for simulation planning. The scene JSON chooses the starting memory; otherwise the first filename in sorted ZIP order is used. JSON and ZIP uploads are saved separately, even if a later step fails. The server-owned preset determines starting object placement and Ava's pose in Sigma.</div>
         <div style="display:none">
         <label class="simulation-field">
           <span>Simulation avatar</span>
@@ -200,7 +200,7 @@
         <div class="simulation-field">Experimental live rig preview requires one compatible rigged GLB or glTF already loaded in Sigma. Bone axes and rest semantics are approximated when converting Blender Z-up to glTF Y-up; this is not a Blender match or physics. Root motion, scene prompt and camera placement are not applied in Sigma. One precomputed plan plays once; there is no continuous AI or stimulus processing.</div>
         <label class="simulation-field"><span><input id="simulation-live-consent" type="checkbox" style="width:auto;"> I understand and opt in to the approximate axis and rest-pose mapping.</span></label>
         </div>
-        <div id="simulation-run-status" role="status" aria-live="polite">Choose a starting memory and duration, then run the render with Ava and the currently loaded scene objects.</div>
+        <div id="simulation-run-status" role="status" aria-live="polite">Choose a starting memory and duration, then run live in-scene motion with Ava and the currently loaded scene objects.</div>
         <div id="simulation-run-progress" hidden>
           <div class="simulation-progress-heading"><span>Working</span><span id="simulation-run-elapsed">Elapsed 0:00</span></div>
           <progress aria-label="Simulation request in progress"></progress>
