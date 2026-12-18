@@ -91,6 +91,8 @@ test('HTML IDs are unique', () => {
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
   assert.equal(new Set(ids).size, ids.length);
   assert.match(html, /<progress aria-label="Simulation request in progress"><\/progress>/);
+  assert.doesNotMatch(html, /id="simulation-inline-playback"/);
+  assert.match(html, /id="simulation-run-modal-body"[\s\S]*<video id="simulation-run-video"/);
 });
 
 test('uploads raw files to authoritative validation endpoints and renders selected memory', async () => {
@@ -105,12 +107,13 @@ test('uploads raw files to authoritative validation endpoints and renders select
   assert.equal(renders(requests)[0].body.memory_snapshot_id, snapshot().memory_snapshot_id);
   assert.equal(renders(requests)[0].body.duration_seconds, null);
   assert.equal(video.loop, true);
-  assert.equal(video.playCount, 1);
+  assert.equal(video.playCount || 0, 0);
   assert.notEqual(c.simulationRunModal.style.display, 'flex');
   assert.equal(c.simulationRunStop.disabled, false);
   assert.equal(c.simulationRunProgress.hidden, true);
   assert.equal(c.progressTick, null);
   assert.match(c.status, /Render finished/);
+  assert.match(c.status, /Sigma objects are not animated/);
 });
 
 test('waiting for rendering shows indeterminate elapsed progress and clears it on stop', async () => {
@@ -256,7 +259,7 @@ test('completed video can be paused and resumed without losing its position', as
   assert.equal(video.src, 'video');
   assert.equal(video.currentTime, 0.5);
   await c.resume();
-  assert.equal(video.playCount, 2);
+  assert.equal(video.playCount, 1);
   assert.equal(video.currentTime, 0.5);
 });
 

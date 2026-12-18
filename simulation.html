@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Simulation</title>
-  <link rel="stylesheet" href="styles.css?v=20261218playback-clock" />
+  <link rel="stylesheet" href="styles.css?v=20261218no-overlay" />
   <script src="page-resources.js"></script>
   <!-- Simulation logic -->
-  <script type="module" src="simulation.js?v=20261218playback-clock"></script>
+  <script type="module" src="simulation.js?v=20261218no-overlay"></script>
 
 </head>
 <body>
@@ -121,9 +121,6 @@
       <div id="sigma-container" class="simulation-container">
         <iframe id="sigma-iframe" src="sigma.html?v=20261215seated-scene-fix" frameborder="0" scrolling="no" width="100%" height="100%"></iframe>
       </div>
-      <div id="simulation-inline-playback" hidden>
-        <video id="simulation-run-video" controls playsinline style="display:none;"></video>
-      </div>
     </div>
   </div>
   
@@ -209,6 +206,7 @@
           <progress aria-label="Simulation request in progress"></progress>
           <small>Time remaining is unknown. The bar does not show percentage completed.</small>
         </div>
+        <video id="simulation-run-video" controls playsinline style="display:none;"></video>
       </div>
       <div id="simulation-run-modal-footer" style="flex-wrap:wrap;">
         <button id="simulation-run-refresh" type="button" style="display:none">Refresh Lists</button>

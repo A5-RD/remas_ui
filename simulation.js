@@ -350,7 +350,6 @@ function initializeSimulation() {
   const simulationRunProgress = document.getElementById('simulation-run-progress');
   const simulationRunElapsed = document.getElementById('simulation-run-elapsed');
   const simulationRunVideo = document.getElementById('simulation-run-video');
-  const inlinePlayback = document.getElementById('simulation-inline-playback');
   const playbackClock = document.getElementById('simulation-playback-clock');
   const rightPanelSimStatus = document.getElementById('right-panel-sim-status');
   const rightPanelSimText = document.getElementById('right-panel-sim-text');
@@ -402,7 +401,7 @@ function initializeSimulation() {
   function pauseRenderedPlayback() {
     simulationRunVideo.pause();
     pausePlaybackClock();
-    setSimulationStatus('Rendered clip paused. Press Play to resume from this position; this does not pause the server simulation.', 'info');
+    setSimulationStatus('Rendered clip paused. Open Play and use the video controls to resume; this does not pause the server simulation.', 'info');
   }
 
   async function resumeRenderedPlayback() {
@@ -461,7 +460,6 @@ function initializeSimulation() {
     setSimulationBusy(true);
     latestSimulationVideo = null;
     resetPlaybackClock();
-    if (inlinePlayback) inlinePlayback.hidden = true;
     simulationRunVideo.pause();
     simulationRunVideo.onerror = null;
     simulationRunVideo.removeAttribute('src');
@@ -490,7 +488,6 @@ function initializeSimulation() {
     simulationRunVideo.style.display = 'none';
     latestSimulationVideo = null;
     resetPlaybackClock();
-    if (inlinePlayback) inlinePlayback.hidden = true;
     setSimulationBusy(false);
     setSimulationStatus('Stopped in the browser. A server render already started may continue.', 'info');
   }
@@ -721,6 +718,7 @@ function initializeSimulation() {
   function closeSimulationRunModal() {
     simulationRunModal.style.display = 'none';
     ++modalOpenToken;
+    if (latestSimulationVideo) simulationRunVideo.pause();
   }
 
   async function openSimulationRunModal() {
@@ -1363,23 +1361,26 @@ function initializeSimulation() {
       simulationRunVideo.src = latestSimulationVideo.url;
       simulationRunVideo.loop = latestSimulationVideo.repeat;
       simulationRunVideo.style.display = 'block';
-      if (inlinePlayback) inlinePlayback.hidden = false;
       simulationRunVideo.onerror = () => {
         if (session.token !== simulationSessionToken || session.controller.signal.aborted || auth.currentUser !== user) return;
         simulationRunStop.disabled = true;
         setSimulationStatus('The rendered video could not be played.', 'error');
       };
       const mode = repeat ? 'Repeating the same clip; this is not live streaming.' : 'Playing once.';
-      setSimulationStatus(`Render finished for ${startMemory}. ${mode}`, 'success');
-      try { await simulationRunVideo.play(); }
-      catch (error) {
-        check();
-        if (error?.name === 'AbortError') {
-          setSimulationStatus(`Video playback was interrupted by the browser. Use the video controls to continue. ${mode}`, 'info');
-          return;
+      if (simulationRunModal.style.display !== 'flex') {
+        setSimulationStatus(`Render finished for ${startMemory}. Open Play to view the rendered clip. Sigma objects are not animated.`, 'info');
+      } else {
+        setSimulationStatus(`Render finished for ${startMemory}. ${mode}`, 'success');
+        try { await simulationRunVideo.play(); }
+        catch (error) {
+          check();
+          if (error?.name === 'AbortError') {
+            setSimulationStatus(`Video playback was interrupted by the browser. Use the video controls to continue. ${mode}`, 'info');
+            return;
+          }
+          if (error?.name !== 'NotAllowedError') throw error;
+          setSimulationStatus(`Autoplay was blocked; use the video controls. ${mode}`, 'info');
         }
-        if (error?.name !== 'NotAllowedError') throw error;
-        setSimulationStatus(`Autoplay was blocked; use the video controls. ${mode}`, 'info');
       }
     } catch (error) {
       if (!isCurrentSession(session) || auth.currentUser !== user) return;
@@ -1505,11 +1506,7 @@ function initializeSimulation() {
 
   // Start Simulation
   document.getElementById("start").addEventListener("click", () => {
-    if (latestSimulationVideo && simulationRunVideo.paused && !simulationRunVideo.ended) {
-      void resumeRenderedPlayback();
-    } else {
-      openSimulationRunModal();
-    }
+    openSimulationRunModal();
   });
 
   // An active server render can only be cancelled in this browser; a completed
