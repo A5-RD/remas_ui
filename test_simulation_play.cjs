@@ -40,6 +40,7 @@ function harness() {
   const c = {
     auth: { currentUser: user }, apiBase: '', crypto: { randomUUID: () => 'test' }, DOMException, AbortController,
     simulationSession: null, simulationSessionToken: 0, modalOpenToken: 0,
+    latestSimulationVideo: null,
     simulationRunModal: { style: {}, classList: { remove() {} } }, simulationRunVideo: video,
     simulationRunProgress: { hidden: true }, simulationRunElapsed: {},
     rightPanelSimProgress: null, rightPanelSimElapsed: null,
@@ -102,11 +103,12 @@ test('uploads raw files to authoritative validation endpoints and renders select
   assert.equal(renders(requests)[0].body.memory_snapshot_id, snapshot().memory_snapshot_id);
   assert.equal(renders(requests)[0].body.duration_seconds, null);
   assert.equal(video.loop, true);
-  assert.equal(video.playCount, 1);
-  assert.equal(c.simulationRunModal.style.display, 'flex');
+  assert.equal(video.playCount || 0, 0);
+  assert.notEqual(c.simulationRunModal.style.display, 'flex');
   assert.equal(c.simulationRunStop.disabled, false);
   assert.equal(c.simulationRunProgress.hidden, true);
   assert.equal(c.progressTick, null);
+  assert.match(c.status, /Open Play to view the video/);
 });
 
 test('waiting for rendering shows indeterminate elapsed progress and clears it on stop', async () => {
@@ -143,7 +145,7 @@ test('play replaces a standing avatar preview without replacing unrelated object
   c.applyScenePresetObjectsToSigma = async (_config, options) => calls.push(options);
   await c.run();
   assert.deepEqual(Array.from(calls[0].replaceFilenames), ['ava_standing.glb']);
-  assert.equal(c.simulationRunModal.style.display, 'flex');
+  assert.notEqual(c.simulationRunModal.style.display, 'flex');
 });
 
 test('play does not reload an already displayed seated reference', async () => {
@@ -243,15 +245,11 @@ test('stop during token retrieval prevents requests and stale UI updates', async
   assert.equal(video.style.display, 'none');
 });
 
-test('stop during delayed autoplay cannot restore success or Stop', async () => {
+test('no autoplay when modal is hidden and stop keeps state consistent', async () => {
   const { c, video } = harness();
-  const playing = deferred(), started = deferred();
-  video.play = () => { started.resolve(); return playing.promise; };
-  const run = c.run();
-  await started.promise;
+  await c.run();
+  assert.equal(video.playCount || 0, 0);
   c.stop();
-  playing.reject(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }));
-  await run;
   assert.match(c.status, /Stopped/);
   assert.equal(c.simulationRunStop.disabled, true);
   assert.equal(video.src, '');
@@ -317,11 +315,10 @@ test('stale completion cannot alter a newer run', async () => {
   assert.equal(c.simulationRunStop.disabled, false);
 });
 
-test('autoplay rejection, video failure and Sigma failure are surfaced', async () => {
+test('video failure and Sigma failure are surfaced', async () => {
   const a = harness();
-  a.video.play = async () => { throw Object.assign(new Error('blocked'), { name: 'NotAllowedError' }); };
   await a.c.run();
-  assert.match(a.c.status, /Autoplay was blocked/);
+  assert.match(a.c.status, /Open Play to view the video/);
   assert.equal(a.c.simulationRunStop.disabled, false);
   a.video.error = {};
   a.video.onerror();

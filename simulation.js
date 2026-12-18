@@ -365,6 +365,7 @@ function initializeSimulation() {
   let simulationSession = null;
   let simulationSessionToken = 0;
   let modalOpenToken = 0;
+  let latestSimulationVideo = null;
 
   function setSimulationBusy(busy) {
     simulationRunSubmit.disabled = busy;
@@ -669,10 +670,16 @@ function initializeSimulation() {
     if (simulationRunModal.style.display === 'flex') return;
     const openToken = ++modalOpenToken;
     refreshSimulationRunOptions();
-    simulationRunVideo.pause();
-    simulationRunVideo.removeAttribute('src');
-    simulationRunVideo.load();
-    simulationRunVideo.style.display = 'none';
+    if (latestSimulationVideo?.url) {
+      simulationRunVideo.src = latestSimulationVideo.url;
+      simulationRunVideo.loop = Boolean(latestSimulationVideo.repeat);
+      simulationRunVideo.style.display = 'block';
+    } else {
+      simulationRunVideo.pause();
+      simulationRunVideo.removeAttribute('src');
+      simulationRunVideo.load();
+      simulationRunVideo.style.display = 'none';
+    }
     memoryZipInput.value = '';
     sceneConfigInput.value = '';
     setSimulationStatus('Choose files to upload or reuse saved settings, then press Play.', 'info');
@@ -1294,27 +1301,31 @@ function initializeSimulation() {
       setSimulationStatus('Render finished. Preparing video playback…', 'info');
       const videoUrl = payload.url || await resolveStoragePathUrl(payload.storage_path);
       check();
-      simulationRunVideo.src = safeResultUrl(videoUrl);
-      simulationRunVideo.loop = repeat;
+      latestSimulationVideo = { url: safeResultUrl(videoUrl), repeat: Boolean(repeat), startMemory };
+      simulationRunVideo.src = latestSimulationVideo.url;
+      simulationRunVideo.loop = latestSimulationVideo.repeat;
       simulationRunVideo.style.display = 'block';
-      // The video lives inside this modal; otherwise the user only sees Sigma.
-      simulationRunModal.style.display = 'flex';
       simulationRunVideo.onerror = () => {
         if (session.token !== simulationSessionToken || session.controller.signal.aborted || auth.currentUser !== user) return;
         simulationRunStop.disabled = true;
         setSimulationStatus('The rendered video could not be played.', 'error');
       };
       const mode = repeat ? 'Repeating the same clip; this is not live streaming.' : 'Playing once.';
-      setSimulationStatus(`Starting memory: ${startMemory}. ${mode}`, 'success');
-      try { await simulationRunVideo.play(); }
-      catch (error) {
-        check();
-        if (error?.name === 'AbortError') {
-          setSimulationStatus(`Video playback was interrupted by the browser. Use play to continue. ${mode}`, 'info');
-          return;
+      const modalVisible = simulationRunModal.style.display === 'flex';
+      if (!modalVisible) {
+        setSimulationStatus(`Render finished for ${startMemory}. Open Play to view the video. ${mode}`, 'success');
+      } else {
+        setSimulationStatus(`Starting memory: ${startMemory}. ${mode}`, 'success');
+        try { await simulationRunVideo.play(); }
+        catch (error) {
+          check();
+          if (error?.name === 'AbortError') {
+            setSimulationStatus(`Video playback was interrupted by the browser. Use play to continue. ${mode}`, 'info');
+            return;
+          }
+          if (error?.name !== 'NotAllowedError') throw error;
+          setSimulationStatus(`Autoplay was blocked; use the video controls. ${mode}`, 'info');
         }
-        if (error?.name !== 'NotAllowedError') throw error;
-        setSimulationStatus(`Autoplay was blocked; use the video controls. ${mode}`, 'info');
       }
     } catch (error) {
       if (!isCurrentSession(session) || auth.currentUser !== user) return;
