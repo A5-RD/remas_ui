@@ -38,8 +38,37 @@ export function createLivePreview(THREE, getModels, report) {
       if (bones.size) rigs.push({ filename, object, bones });
     }
     if (!rigs.length) throw new Error('No rigged GLB or glTF is loaded in Sigma. Load a compatible avatar first.');
-    if (rigs.length !== 1) throw new Error('Multiple rigged models are loaded. Remove all but the intended rig before previewing.');
-    const rig = rigs[0];
+
+    const aliasSet = new Set();
+    for (const motion of plan.bone_motions) {
+      if (motion && Array.isArray(motion.aliases)) {
+        for (const alias of motion.aliases) {
+          if (typeof alias === 'string' && alias) aliasSet.add(alias);
+        }
+      }
+    }
+    let rig = null;
+    let bestScore = -1;
+    let tied = false;
+    for (const candidate of rigs) {
+      let score = 0;
+      for (const alias of aliasSet) {
+        if (candidate.bones.get(alias)?.length === 1) score += 1;
+      }
+      if (score > bestScore) {
+        rig = candidate;
+        bestScore = score;
+        tied = false;
+      } else if (score === bestScore) {
+        tied = true;
+      }
+    }
+    if (!rig || bestScore < 1) {
+      throw new Error(`No loaded rig matched the live plan tracks. Loaded rigged files: ${rigs.map((entry) => entry.filename).join(', ')}`);
+    }
+    if (tied && rigs.length > 1) {
+      throw new Error('Multiple rigged models match the live plan. Remove ambiguous rigs and try again.');
+    }
     const rest = new Map();
     const tracks = [];
     const missing = [];

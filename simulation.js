@@ -359,7 +359,6 @@ function initializeSimulation() {
   const simulationRunPlay = document.getElementById('simulation-run-play');
   const simulationRunLive = document.getElementById('simulation-run-live');
   const simulationLiveFps = document.getElementById('simulation-live-fps');
-  const simulationLiveConsent = document.getElementById('simulation-live-consent');
   const simulationRunStop = document.getElementById('simulation-run-stop');
   const simulationRunRefresh = document.getElementById('simulation-run-refresh');
   const simulationRunClose = document.getElementById('simulation-run-modal-close');
@@ -370,6 +369,11 @@ function initializeSimulation() {
   let playbackElapsedMs = 0;
   let playbackStartedAt = null;
   let playbackClockTimer = null;
+
+  if (simulationRunPlay) {
+    simulationRunPlay.style.display = '';
+    simulationRunPlay.textContent = 'Render clip';
+  }
 
   function updatePlaybackClock() {
     const elapsed = playbackElapsedMs + (playbackStartedAt === null ? 0 : Date.now() - playbackStartedAt);
@@ -733,7 +737,7 @@ function initializeSimulation() {
     }
     memoryZipInput.value = '';
     sceneConfigInput.value = '';
-    setSimulationStatus('Choose files to upload or reuse saved settings, then press Play.', 'info');
+    setSimulationStatus('Choose files to upload or reuse saved settings, then press Play for live Sigma motion or Render clip for server video.', 'info');
     simulationRunModal.style.display = 'flex';
     const user = auth.currentUser;
     savedMemorySnapshot = null;
@@ -1198,12 +1202,14 @@ function initializeSimulation() {
   async function runLiveRigPreview() {
     let settings;
     let fps;
+    let config;
     try {
       settings = readSimulationSettings(true);
       fps = Number(simulationLiveFps.value);
       if (!Number.isInteger(fps) || fps < 12 || fps > 60) throw new Error('Live preview FPS must be an integer from 12 to 60.');
-      if (!simulationLiveConsent.checked) throw new Error('Confirm the experimental axis and rest-pose approximation first.');
       if (!document.getElementById('sigma-iframe')?.contentWindow) throw new Error('Sigma is unavailable.');
+      const configResponse = await fetchApi('/api/blender/scene-config');
+      config = await readApiResponse(configResponse, 'Scene configuration');
     } catch (error) {
       setSimulationStatus(error.message, 'error');
       return;
@@ -1212,8 +1218,23 @@ function initializeSimulation() {
     if (!session) return;
     session.live = true;
     session.liveId = `live-${session.token}-${Date.now()}`;
-    setSimulationStatus('Requesting an experimental live plan…', 'info');
+    setSimulationStatus('Preparing Sigma scene objects for live motion…', 'info');
     try {
+      const sceneState = await requestSigmaSceneState();
+      if (!isCurrentSession(session)) return;
+      latestSigmaSceneState = sceneState;
+      const currentPreset = Array.isArray(config.presets) && config.presets.find((item) => item.id === config.default);
+      const currentReferenceMatches = currentPreset && isReferenceScene(currentPreset.initial_scene) &&
+        await matchesReferencePose(currentPreset.initial_scene?.avatar_pose);
+      if (!isCurrentSession(session)) return;
+      if (!currentReferenceMatches || !sceneState.some((item) => item.filename === referencePreviewFilename)) {
+        const presetStems = new Set(collectPresetSceneObjects(config).map((item) => sceneFilenameStem(item.filename)));
+        const replaceFilenames = sceneState.filter((item) => isAvatarSceneObject(item.filename) ||
+          presetStems.has(sceneFilenameStem(item.filename))).map((item) => item.filename);
+        await applyScenePresetObjectsToSigma(config, { replaceFilenames });
+      }
+
+      setSimulationStatus('Requesting an experimental live plan…', 'info');
       const response = await postSimulationJson('/playback/live-plan', {
         start_memory_filename: settings.memoryFilename,
         duration_seconds: settings.durationSeconds,
@@ -1335,9 +1356,9 @@ function initializeSimulation() {
         const presetStems = new Set(collectPresetSceneObjects(config).map((item) => sceneFilenameStem(item.filename)));
         const replaceFilenames = sceneState.filter((item) => isAvatarSceneObject(item.filename) ||
           presetStems.has(sceneFilenameStem(item.filename))).map((item) => item.filename);
-        void applyScenePresetObjectsToSigma(config, { replaceFilenames }).catch((error) => {
+        await applyScenePresetObjectsToSigma(config, { replaceFilenames }).catch((error) => {
           console.warn('[simulation] Sigma preview could not be loaded', error);
-          if (!simulationSession) setSimulationStatus(`Sigma preview unavailable: ${error.message || error}`, 'error');
+          setSimulationStatus(`Sigma preview unavailable: ${error.message || error}`, 'error');
         });
       }
 
@@ -1368,7 +1389,7 @@ function initializeSimulation() {
       };
       const mode = repeat ? 'Repeating the same clip; this is not live streaming.' : 'Playing once.';
       if (simulationRunModal.style.display !== 'flex') {
-        setSimulationStatus(`Render finished for ${startMemory}. Open Play to view the rendered clip. Sigma objects are not animated.`, 'info');
+        setSimulationStatus(`Render finished for ${startMemory}. Open Play to view the rendered clip.`, 'info');
       } else {
         setSimulationStatus(`Render finished for ${startMemory}. ${mode}`, 'success');
         try { await simulationRunVideo.play(); }
@@ -1563,9 +1584,9 @@ function initializeSimulation() {
     loadCameraPresets();
     setSimulationStatus('Refreshing memories and .blend files…', 'info');
   });
-  simulationRunSubmit?.addEventListener('click', runAvaSimulation);
-  simulationRunPlay?.addEventListener('click', playBufferedClips);
-  simulationRunLive?.addEventListener('click', runLiveRigPreview);
+  simulationRunSubmit?.addEventListener('click', runLiveRigPreview);
+  simulationRunPlay?.addEventListener('click', runAvaSimulation);
+  simulationRunLive?.addEventListener('click', playBufferedClips);
   simulationRunStop?.addEventListener('click', stopOrPauseSimulation);
 
 
