@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="styles.css?v=20261218no-overlay" />
   <script src="page-resources.js"></script>
   <!-- Simulation logic -->
-  <script type="module" src="simulation.js?v=20261218no-overlay"></script>
+  <script type="module" src="simulation.js?v=20261218live-status"></script>
 
 </head>
 <body>
@@ -35,7 +35,7 @@
       <span id="simulation-playback-clock" role="timer" title="Rendered clip playback time; pauses during buffering">Clip time 0:00</span>
     </div>
 
-    <div id="right-panel-sim-status" data-tone="info" style="margin:8px 10px 0; border:1px solid #2b5563; border-radius:8px; background:rgba(0, 208, 255, 0.08); color:#a7ebff; padding:8px; font-size:12px;">
+    <div id="right-panel-sim-status" data-tone="info" role="status" aria-live="polite" style="margin:8px 10px 0; border:1px solid #2b5563; border-radius:8px; background:rgba(0, 208, 255, 0.08); color:#a7ebff; padding:8px; font-size:12px;">
       <div id="right-panel-sim-text">Ready.</div>
       <div id="right-panel-sim-progress" hidden style="margin-top:6px;">
         <div class="simulation-progress-heading" style="display:flex;justify-content:space-between;gap:8px;"><span>Working</span><span id="right-panel-sim-elapsed">Elapsed 0:00</span></div>
@@ -151,7 +151,7 @@
       </div>
       <div id="simulation-run-modal-body">
         <label class="simulation-field">
-          <span>Starting memories ZIP <span id="simulation-zip-requirement">(required on first run)</span></span>
+          <span>Starting Maps ZIP <span id="simulation-zip-requirement">(optional replacement)</span></span>
           <input id="simulation-memory-zip" type="file" accept=".zip,application/zip">
           <small id="simulation-snapshot-status">A saved ZIP can be reused on the next run.</small>
         </label>
@@ -160,16 +160,16 @@
           <input id="simulation-scene-config" type="file" accept=".json,application/json">
           <small id="simulation-scene-upload-status" role="status" aria-live="polite">Leave empty to reuse your saved configuration or the default.</small>
         </div>
-        <div class="simulation-field">Uploading a memories ZIP replaces all Maps in the active memories folder (Firebase when deployed, local files in local mode); it does not merge them. The ZIP is also saved as the snapshot used for simulation planning. The scene JSON chooses the starting memory; otherwise the first filename in sorted ZIP order is used. JSON and ZIP uploads are saved separately, even if a later step fails. The server-owned preset determines starting object placement and Ava's pose in Sigma.</div>
+        <div class="simulation-field">Uploading a Maps ZIP replaces all Maps in the active Map storage (Firebase when deployed, local files in local mode); it does not merge them. When a ZIP is uploaded, the scene JSON chooses the starting Map; otherwise the first filename in sorted ZIP order is used. Without a ZIP, live planning uses the selected Map. JSON and ZIP uploads are saved separately, even if a later step fails. Scene placement and pose depend on the available Sigma assets.</div>
         <div style="display:none">
         <label class="simulation-field">
           <span>Simulation avatar</span>
           <div id="simulation-scene-summary">Ava uses the default local simulation body and any 3D objects currently loaded in Sigma.</div>
         </label>
         <label class="simulation-field">
-          <span>Starting memory</span>
+          <span>Starting Map</span>
           <select id="simulation-memory-select"></select>
-          <input id="simulation-memory-manual" type="text" placeholder="Or enter a memory filename, e.g. walkw12001.json" autocomplete="off">
+          <input id="simulation-memory-manual" type="text" placeholder="Or enter a Map filename, e.g. walkw12001.json" autocomplete="off">
         </label>
         <label class="simulation-field">
           <span>Duration (seconds)</span>
@@ -196,11 +196,11 @@
           <span>Scene prompt (optional)</span>
           <textarea id="simulation-prompt-input" rows="3" placeholder="Ex: Ava plays the piano with focused, joyful energy."></textarea>
         </label>
-        <div class="simulation-field">Buffered clips are planned and rendered one at a time, with waits between clips. Each starts from the same memory and pose; there is no continuity. The scene prompt is not used for buffered clips, and the separate render is not guaranteed to use the returned plan.</div>
+        <div class="simulation-field">Buffered clips are planned and rendered one at a time, with waits between clips. Each starts from the same Map and pose; there is no continuity. The scene prompt is not used for buffered clips, and the separate render is not guaranteed to use the returned plan.</div>
         <div class="simulation-field">Experimental live rig preview requires one compatible rigged GLB or glTF already loaded in Sigma. Bone axes and rest semantics are approximated when converting Blender Z-up to glTF Y-up; this is not a Blender match or physics. Root motion, scene prompt and camera placement are not applied in Sigma. One precomputed plan plays once; there is no continuous AI or stimulus processing.</div>
         <label class="simulation-field"><span><input id="simulation-live-consent" type="checkbox" style="width:auto;"> I understand and opt in to the approximate axis and rest-pose mapping.</span></label>
         </div>
-        <div id="simulation-run-status" role="status" aria-live="polite">Choose a starting memory and duration, then run live in-scene motion with Ava and the currently loaded scene objects.</div>
+        <div id="simulation-run-status" role="status" aria-live="polite">Choose a starting Map and duration, then run live in-scene motion with Ava and the currently loaded scene objects.</div>
         <div id="simulation-run-progress" hidden>
           <div class="simulation-progress-heading"><span>Working</span><span id="simulation-run-elapsed">Elapsed 0:00</span></div>
           <progress aria-label="Simulation request in progress"></progress>

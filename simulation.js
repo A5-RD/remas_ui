@@ -166,7 +166,7 @@ function initializeSimulation() {
       fileList.innerHTML = '';
       const message = document.createElement('li');
       message.textContent = isLocal
-        ? 'Unable to load local Maps. Check the local memory directory and server.'
+        ? 'Unable to load local Maps. Check the local Map directory and server.'
         : 'Unable to load Maps from cloud storage. Check your connection and storage access.';
       fileList.appendChild(message);
       uploadRows.forEach((row) => fileList.appendChild(row));
@@ -510,9 +510,9 @@ function initializeSimulation() {
     if (!Number.isFinite(durationSeconds) || durationSeconds < 1 || durationSeconds > 30) {
       throw new Error('Duration must be between 1 and 30 seconds.');
     }
-    if (requireMemory && !memoryFilename) throw new Error('Choose a starting memory.');
+    if (requireMemory && !memoryFilename) throw new Error('Choose a starting Map.');
     if (requireMemory && !/^[a-z]{5}[0-9]{5}\.json$/.test(memoryFilename)) {
-      throw new Error('Enter a memory filename with five lowercase letters, five digits, and .json.');
+      throw new Error('Enter a Map filename with five lowercase letters, five digits, and .json.');
     }
     if (!simulationCameraPresetSelect.value || !availableCameraPresets.length) {
       throw new Error('Load a scene configuration before starting a simulation.');
@@ -525,13 +525,33 @@ function initializeSimulation() {
     };
   }
 
+  // Translate prose only; leave paths, filenames, JSON keys, and API identifiers intact.
+  function displayMapTerminology(text) {
+    return String(text).replace(/(^|[^a-z0-9_./\\-])(memories|memory)(?![a-z0-9_/\\-]|\.[a-z0-9_]|"\s*:)/gi, (match, prefix, word) => {
+      const replacement = word.toLowerCase() === 'memory' ? 'map' : 'maps';
+      return prefix + (word === word.toUpperCase() ? replacement.toUpperCase() : word[0] === word[0].toUpperCase() ? `M${replacement.slice(1)}` : replacement);
+    });
+  }
+
+  function displayApiErrorDetail(detail) {
+    if (typeof detail === 'string') return displayMapTerminology(detail);
+    if (Array.isArray(detail)) return detail.map(displayApiErrorDetail);
+    if (detail && typeof detail === 'object') {
+      return Object.fromEntries(Object.entries(detail).map(([key, value]) => [key,
+        ['loc', 'type', 'code', 'input', 'url'].includes(key) ? value : displayApiErrorDetail(value),
+      ]));
+    }
+    return detail;
+  }
+
   async function readApiResponse(response, operation) {
     const raw = await response.text();
     let payload;
     try { payload = JSON.parse(raw); } catch (_) { payload = null; }
     if (!response.ok) {
       const detail = payload?.detail ?? payload?.message ?? payload?.error ?? (typeof payload === 'string' ? payload : (payload === null ? raw.trim() : ''));
-      const readable = typeof detail === 'string' ? detail : (detail ? JSON.stringify(detail) : '');
+      const displayedDetail = displayApiErrorDetail(detail);
+      const readable = typeof displayedDetail === 'string' ? displayedDetail : (displayedDetail ? JSON.stringify(displayedDetail) : '');
       if (operation === 'Simulation' && response.status === 504) {
         throw new Error('Simulation timed out (504). Blender did not finish in time. Try a shorter or simpler scene; your saved ZIP is still available.');
       }
@@ -684,7 +704,7 @@ function initializeSimulation() {
   }
 
   function refreshSimulationRunOptions() {
-    fillSelectOptions(simulationMemorySelect, availableMemoryFiles, 'No memories available');
+    fillSelectOptions(simulationMemorySelect, availableMemoryFiles, 'No Maps available');
     fillCameraPresetOptions(simulationCameraPresetSelect.value || defaultCameraPresetId);
 
     const preferredMemory = getPreferredMemorySelection();
@@ -738,7 +758,7 @@ function initializeSimulation() {
     }
     memoryZipInput.value = '';
     sceneConfigInput.value = '';
-    setSimulationStatus('Choose files to upload or reuse saved settings, then press Simulate live for in-scene motion in Sigma.', 'info');
+    if (!simulationSession) setSimulationStatus('Choose files to upload or reuse saved settings, then press Simulate live for in-scene motion in Sigma.', 'info');
     simulationRunModal.style.display = 'flex';
     const user = auth.currentUser;
     savedMemorySnapshot = null;
@@ -746,11 +766,11 @@ function initializeSimulation() {
     zipRequirement.textContent = '(checking)';
     try {
       const response = await fetchApi('/api/blender/memory-snapshots/current');
-      const snapshot = response.status !== 404 ? validateSnapshot(await readApiResponse(response, 'Memory snapshot lookup')) : null;
+      const snapshot = response.status !== 404 ? validateSnapshot(await readApiResponse(response, 'Map snapshot lookup')) : null;
       if (auth.currentUser !== user || openToken !== modalOpenToken || simulationSession) return;
       savedMemorySnapshot = snapshot;
-      snapshotStatus.textContent = savedMemorySnapshot ? `Saved starting snapshot: ${savedMemorySnapshot.filenames.length} memories. Choose a ZIP to replace it.` : 'A memory ZIP is required for the first run.';
-      zipRequirement.textContent = savedMemorySnapshot ? '(optional replacement)' : '(required)';
+      snapshotStatus.textContent = savedMemorySnapshot ? `Saved starting snapshot: ${savedMemorySnapshot.filenames.length} Maps. Choose a ZIP to replace it.` : 'Existing Maps can be used; choose a ZIP to replace them.';
+      zipRequirement.textContent = '(optional replacement)';
     } catch (error) {
       if (auth.currentUser !== user || openToken !== modalOpenToken || simulationSession) return;
       snapshotStatus.textContent = `Unable to load saved snapshot: ${error.message}`;
@@ -1195,32 +1215,60 @@ function initializeSimulation() {
         !Array.isArray(snapshot.filenames) || !snapshot.filenames.length ||
         snapshot.filenames.some(name => typeof name !== 'string' || !/^[a-z]{5}[0-9]{5}\.json$/.test(name)) ||
         new Set(snapshot.filenames).size !== snapshot.filenames.length) {
-      throw new Error('Invalid memory snapshot response.');
+      throw new Error('Invalid Map snapshot response.');
     }
     return snapshot;
   }
 
   async function runLiveRigPreview() {
-    let settings;
-    let fps;
-    let config;
-    try {
-      settings = readSimulationSettings(true);
-      fps = Number(simulationLiveFps.value);
-      if (!Number.isInteger(fps) || fps < 12 || fps > 60) throw new Error('Live preview FPS must be an integer from 12 to 60.');
-      if (!document.getElementById('sigma-iframe')?.contentWindow) throw new Error('Sigma is unavailable.');
-      const configResponse = await fetchApi('/api/blender/scene-config');
-      config = await readApiResponse(configResponse, 'Scene configuration');
-    } catch (error) {
-      setSimulationStatus(error.message, 'error');
-      return;
-    }
     const session = beginSimulationSession();
     if (!session) return;
     session.live = true;
     session.liveId = `live-${session.token}-${Date.now()}`;
-    setSimulationStatus('Preparing Sigma scene objects for live motion…', 'info');
+    const configFile = sceneConfigInput.files?.[0];
+    const zipFile = memoryZipInput.files?.[0];
+    simulationRunModal.style.display = 'none';
+    sigmaBtn.click();
+    startSimulationProgress(session);
+    setSimulationStatus('Preparing live simulation…', 'info');
     try {
+      if (!session.user) throw new Error('User not authenticated.');
+      const fps = Number(simulationLiveFps.value);
+      if (!Number.isInteger(fps) || fps < 12 || fps > 60) throw new Error('Live preview FPS must be an integer from 12 to 60.');
+      if (!document.getElementById('sigma-iframe')?.contentWindow) throw new Error('Sigma is unavailable.');
+      const token = await session.user.getIdToken();
+      if (!isCurrentSession(session)) return;
+      setSimulationStatus(configFile ? 'Uploading scene configuration…' : 'Loading scene configuration…', 'info');
+      const configResponse = await fetch(`${apiBase}/api/blender/scene-config`, {
+        method: configFile ? 'PUT' : 'GET', signal: session.controller.signal,
+        headers: { Authorization: `Bearer ${token}`, ...(configFile ? { 'Content-Type': 'application/json' } : {}) },
+        ...(configFile ? { body: configFile } : {}),
+      });
+      const config = await readApiResponse(configResponse, 'Scene configuration');
+      if (!isCurrentSession(session)) return;
+      if (configFile) sceneConfigInput.value = '';
+      if (zipFile) {
+        setSimulationStatus('Uploading starting Maps…', 'info');
+        const zipResponse = await fetch(`${apiBase}/api/blender/memory-snapshots`, {
+          method: 'POST', signal: session.controller.signal,
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/zip' }, body: zipFile,
+        });
+        savedMemorySnapshot = validateSnapshot(await readApiResponse(zipResponse, 'Map ZIP upload'));
+        if (!isCurrentSession(session)) return;
+        memoryZipInput.value = '';
+        await loadUserFiles(session.user.email);
+        if (!isCurrentSession(session)) return;
+        psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
+      }
+      const durationSeconds = Number(simulationDurationInput.value || 0);
+      const memoryFilename = zipFile
+        ? (config.simulation?.start_memory_filename || [...savedMemorySnapshot.filenames].sort()[0])
+        : (simulationMemoryManual.value.trim() || simulationMemorySelect.value || null);
+      if (!memoryFilename || !/^[a-z]{5}[0-9]{5}\.json$/.test(memoryFilename)) throw new Error('Choose a valid starting Map.');
+      if (zipFile && !savedMemorySnapshot.filenames.includes(memoryFilename)) throw new Error(`Starting Map ${memoryFilename} is not in the ZIP.`);
+      if (!Number.isFinite(durationSeconds) || durationSeconds < 1 || durationSeconds > 30) throw new Error('Duration must be between 1 and 30 seconds.');
+      const settings = { memoryFilename, durationSeconds, armatureName: simulationArmatureInput.value.trim() || null };
+      setSimulationStatus('Preparing Sigma scene objects for live motion…', 'info');
       const sceneState = await requestSigmaSceneState();
       if (!isCurrentSession(session)) return;
       latestSigmaSceneState = sceneState;
@@ -1234,7 +1282,7 @@ function initializeSimulation() {
           presetStems.has(sceneFilenameStem(item.filename))).map((item) => item.filename);
         await applyScenePresetObjectsToSigma(config, { replaceFilenames });
       }
-
+      if (!isCurrentSession(session)) return;
       setSimulationStatus('Requesting an experimental live plan…', 'info');
       const response = await postSimulationJson('/playback/live-plan', {
         start_memory_filename: settings.memoryFilename,
@@ -1247,7 +1295,6 @@ function initializeSimulation() {
       if (!isCurrentSession(session)) return;
       if (payload.version !== 1 || !payload.plan || typeof payload.plan !== 'object') throw new Error('Unsupported or invalid live plan version.');
       sigmaBtn.click();
-      simulationRunModal.classList.add('live-preview');
       setSimulationStatus('Sending plan to Sigma…', 'info');
       session.ackTimeout = setTimeout(() => {
         if (!isCurrentSession(session)) return;
@@ -1284,21 +1331,21 @@ function initializeSimulation() {
       snapshotStatus.textContent = zipFile ? 'The selected ZIP will be validated by the server.' : 'Checking for a saved starting snapshot…';
       zipRequirement.textContent = zipFile ? '(selected)' : '(checking)';
       if (!zipFile) {
-        setSimulationStatus('Checking saved memory snapshot…', 'info');
+        setSimulationStatus('Checking saved Map snapshot…', 'info');
         const snapshotResponse = await fetch(`${apiBase}/api/blender/memory-snapshots/current`, {
           signal: session.controller.signal, headers: { Authorization: `Bearer ${token}` },
         });
         if (snapshotResponse.status === 404) {
           check();
           savedMemorySnapshot = null;
-          snapshotStatus.textContent = 'A memory ZIP is required for the first run.';
+          snapshotStatus.textContent = 'A Maps ZIP is required for the first run.';
           zipRequirement.textContent = '(required)';
-          throw new Error('A memories ZIP is required for the first run.');
+          throw new Error('A Maps ZIP is required for the first run.');
         }
-        const snapshot = validateSnapshot(await readApiResponse(snapshotResponse, 'Memory snapshot lookup'));
+        const snapshot = validateSnapshot(await readApiResponse(snapshotResponse, 'Map snapshot lookup'));
         check();
         savedMemorySnapshot = snapshot;
-        snapshotStatus.textContent = `Saved starting snapshot: ${snapshot.filenames.length} memories.`;
+        snapshotStatus.textContent = `Saved starting snapshot: ${snapshot.filenames.length} Maps.`;
         zipRequirement.textContent = '(optional replacement)';
       }
       let configResponse;
@@ -1321,16 +1368,16 @@ function initializeSimulation() {
         sceneConfigStatus.textContent = 'Scene configuration saved. Object placement and avatar posture come from the server presets; ZIP uploads and renders are separate.';
       }
       if (zipFile) {
-        setSimulationStatus('Validating and uploading memory ZIP…', 'info');
+        setSimulationStatus('Validating and uploading Maps ZIP…', 'info');
         const zipResponse = await fetch(`${apiBase}/api/blender/memory-snapshots`, {
           method: 'POST', signal: session.controller.signal,
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/zip' }, body: zipFile,
         });
-        const uploadedSnapshot = validateSnapshot(await readApiResponse(zipResponse, 'Memory ZIP upload'));
+        const uploadedSnapshot = validateSnapshot(await readApiResponse(zipResponse, 'Map ZIP upload'));
         check();
         savedMemorySnapshot = uploadedSnapshot;
         memoryZipInput.value = '';
-        snapshotStatus.textContent = `Saved snapshot and replaced Maps: ${savedMemorySnapshot.filenames.length} memories.`;
+        snapshotStatus.textContent = `Saved snapshot and replaced Maps: ${savedMemorySnapshot.filenames.length} Maps.`;
         zipRequirement.textContent = '(optional replacement)';
         await loadUserFiles(user.email);
         psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
@@ -1338,7 +1385,7 @@ function initializeSimulation() {
       const names = savedMemorySnapshot.filenames;
       const settings = config.simulation || {};
       const startMemory = settings.start_memory_filename || [...names].sort()[0];
-      if (!names.includes(startMemory)) throw new Error(`Starting memory ${startMemory} is not in the ZIP.`);
+      if (!names.includes(startMemory)) throw new Error(`Starting Map ${startMemory} is not in the ZIP.`);
       const repeat = settings.duration_seconds === 'N/A';
       check();
       setSimulationStatus(`Preparing the scene for ${startMemory}…`, 'info');
@@ -1583,7 +1630,7 @@ function initializeSimulation() {
     loadUserFiles(userEmail);
     loadObjectsList(normalizeUserKey(userEmail));
     loadCameraPresets();
-    setSimulationStatus('Refreshing memories and .blend files…', 'info');
+    setSimulationStatus('Refreshing Maps and .blend files…', 'info');
   });
   simulationRunSubmit?.addEventListener('click', runLiveRigPreview);
   simulationRunStop?.addEventListener('click', stopOrPauseSimulation);
@@ -1731,7 +1778,7 @@ function initializeSimulation() {
         return;
       }
       console.error('[map-upload] upload failed for', file.name, err);
-      renderStatus(`failed (${err?.message || err})`, '#ff6666', false);
+      renderStatus(`failed (${displayMapTerminology(err?.message || err)})`, '#ff6666', false);
     }
   }
 
@@ -2103,6 +2150,7 @@ function initializeSimulation() {
         stopSimulation();
         setSimulationStatus(message, 'error');
       } else {
+        stopSimulationProgress(session);
         setSimulationStatus(String(event.data.message || 'Live preview running.'), 'info');
       }
       return;
@@ -2123,7 +2171,7 @@ function initializeSimulation() {
     }
 
     if (event.data?.type === 'sigma-model-progress') {
-      if (pendingSigmaLoadResolvers.has(event.data.requestId) && !simulationSession) {
+      if (pendingSigmaLoadResolvers.has(event.data.requestId) && (!simulationSession || simulationSession.live)) {
         setSimulationStatus(String(event.data.message || 'Loading model into Sigma…'), 'info');
       }
       return;
@@ -2679,7 +2727,7 @@ function initializeSimulation() {
 
   removeMapButton.addEventListener("click", async () => {
     if (selectedFiles.size === 0) {
-      alert("Please select one or more memory files to delete.");
+      alert("Please select one or more Map files to delete.");
       return;
     }
 
@@ -2852,7 +2900,7 @@ function initializeSimulation() {
     const filename = document.getElementById('json-editor').dataset.filename;
     try {
       const data = JSON.parse(document.getElementById('json-textarea').value);
-      if (!filename) throw new Error('Missing memory filename');
+      if (!filename) throw new Error('Missing Map filename');
       const user = auth.currentUser?.email;
       if (!user) throw new Error('User not authenticated');
       await uploadString(ref(storage, `users/${user}/memories/${filename}`), JSON.stringify(data), 'raw', { contentType: 'application/json' });

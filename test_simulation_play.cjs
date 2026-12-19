@@ -14,7 +14,7 @@ function section(start, end) {
 }
 const code = [
   section('  function updatePlaybackClock(', '  function readSimulationSettings('),
-  section('  async function readApiResponse(', '  async function postSimulationJson('),
+  section('  function displayMapTerminology(', '  async function postSimulationJson('),
   section('  async function openSimulationRunModal(', '  async function requestSigmaSceneState('),
   section('  function validateSnapshot(', '  async function runLiveRigPreview('),
   section('  async function runAvaSimulation(', '  function playBufferedVideo('),
@@ -221,7 +221,7 @@ test('missing configured memory, malformed snapshot and failed lookup never rend
     }
     await c.run();
     assert.equal(renders(requests).length, 0);
-    assert.match(c.status, kind === 'missing' ? /not in the ZIP/ : kind === 'malformed' ? /Invalid memory snapshot/ : /storage unavailable/);
+    assert.match(c.status, kind === 'missing' ? /not in the ZIP/ : kind === 'malformed' ? /Invalid Map snapshot/ : /storage unavailable/);
   }
 });
 
@@ -234,7 +234,7 @@ test('late modal lookup cannot replace a newly uploaded snapshot', async () => {
   lookup.resolve(response(snapshot('b')));
   await opening;
   assert.equal(c.savedMemorySnapshot.memory_snapshot_id, snapshot().memory_snapshot_id);
-  assert.match(c.snapshotStatus.textContent, /2 memories/);
+  assert.match(c.snapshotStatus.textContent, /2 Maps/);
 });
 
 test('stop during token retrieval prevents requests and stale UI updates', async () => {
