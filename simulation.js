@@ -1045,7 +1045,12 @@ function initializeSimulation() {
     return null;
   }
 
-  async function applyScenePresetObjectsToSigma(config, { referenceOnly = false, preserveExisting = false, replaceFilenames = null } = {}) {
+  async function applyScenePresetObjectsToSigma(config, {
+    referenceOnly = false,
+    preserveExisting = false,
+    replaceFilenames = null,
+    preferRiggedAvatar = false,
+  } = {}) {
     const userEmail = normalizeUserKey(auth.currentUser?.email);
     if (!userEmail || !config || typeof config !== 'object') return;
 
@@ -1068,7 +1073,7 @@ function initializeSimulation() {
         referenceUrl = await getDownloadURL(objectRef);
       }
     }
-    if (referenceUrl) {
+    if (referenceUrl && !preferRiggedAvatar) {
       if (referencePreviewLoading) return;
       referencePreviewLoading = true;
       try {
@@ -1275,12 +1280,21 @@ function initializeSimulation() {
       const currentPreset = Array.isArray(config.presets) && config.presets.find((item) => item.id === config.default);
       const currentReferenceMatches = currentPreset && isReferenceScene(currentPreset.initial_scene) &&
         await matchesReferencePose(currentPreset.initial_scene?.avatar_pose);
+      const hasReferencePreviewLoaded = sceneState.some((item) => item.filename === referencePreviewFilename);
       if (!isCurrentSession(session)) return;
-      if (!currentReferenceMatches || !sceneState.some((item) => item.filename === referencePreviewFilename)) {
+      if (!currentReferenceMatches || !hasReferencePreviewLoaded) {
         const presetStems = new Set(collectPresetSceneObjects(config).map((item) => sceneFilenameStem(item.filename)));
         const replaceFilenames = sceneState.filter((item) => isAvatarSceneObject(item.filename) ||
           presetStems.has(sceneFilenameStem(item.filename))).map((item) => item.filename);
         await applyScenePresetObjectsToSigma(config, { replaceFilenames });
+      } else {
+        // The seated reference file is a static baked pose and cannot drive live rig motion.
+        // Replace it with actual rigged scene objects before requesting a live plan.
+        await applyScenePresetObjectsToSigma(config, {
+          replaceFilenames: [referencePreviewFilename],
+          preserveExisting: true,
+          preferRiggedAvatar: true,
+        });
       }
       if (!isCurrentSession(session)) return;
       setSimulationStatus('Requesting an experimental live plan…', 'info');

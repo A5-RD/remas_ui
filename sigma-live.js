@@ -37,7 +37,14 @@ export function createLivePreview(THREE, getModels, report) {
       });
       if (bones.size) rigs.push({ filename, object, bones });
     }
-    if (!rigs.length) throw new Error('No rigged GLB or glTF is loaded in Sigma. Load a compatible avatar first.');
+    if (!rigs.length) {
+      const loaded = [...getModels().keys()];
+      const hasStaticReference = loaded.some((name) => String(name || '').toLowerCase() === 'ava_piano_reference_frame1.glb');
+      if (hasStaticReference) {
+        throw new Error('Sigma has only the static seated reference preview loaded. Load the rigged Ava GLB (for example ava_belted_cloth_hair_texture.glb) before running live preview.');
+      }
+      throw new Error('No rigged GLB or glTF is loaded in Sigma. Load a compatible avatar first.');
+    }
 
     const aliasSet = new Set();
     for (const motion of plan.bone_motions) {
