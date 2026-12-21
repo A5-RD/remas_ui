@@ -64,6 +64,54 @@ test('live start hides the dialog immediately and reports progress without a vid
   assert.equal(c.simulationRunModal.style.display, 'none');
 });
 
+test('a seated Blender pose keeps the matching static reference and does not request a live plan or upload a ZIP', async () => {
+  const { c, config, requests, statuses, messages } = fixture();
+  config.presets[0].initial_scene.avatar_pose = { bones: {} };
+  c.memoryZipInput.files = [{ name: 'maps.zip' }];
+  let loads = 0;
+  c.applyScenePresetObjectsToSigma = async () => { loads++; };
+  await c.runLiveRigPreview();
+  assert.equal(loads, 0);
+  assert.equal(requests.length, 1);
+  assert.equal(messages.length, 0);
+  assert.match(statuses.at(-1).message, /static seated reference is shown instead/);
+  assert.match(statuses.at(-1).message, /cannot apply this Blender starting pose/);
+});
+
+test('a seated pose restores the matching reference before failing without changing unrelated objects', async () => {
+  const { c, config, requests, statuses } = fixture();
+  config.presets[0].initial_scene.avatar_pose = { bones: {} };
+  c.requestSigmaSceneState = async () => [
+    { filename: 'ava.glb' }, { filename: 'piano.glb' }, { filename: 'unrelated.glb' },
+  ];
+  c.isAvatarSceneObject = (name) => name === 'ava.glb';
+  c.collectPresetSceneObjects = () => [{ filename: 'piano.blend' }];
+  c.sceneFilenameStem = (name) => name.replace(/\.(glb|blend)$/, '');
+  let options;
+  c.applyScenePresetObjectsToSigma = async (_config, value) => { options = value; };
+  await c.runLiveRigPreview();
+  assert.equal(options.requireReference, true);
+  assert.deepEqual(Array.from(options.replaceFilenames), ['ava.glb', 'piano.glb']);
+  assert.equal(requests.length, 1);
+  assert.match(statuses.at(-1).message, /static seated reference is shown instead/);
+});
+
+test('a missing or nonmatching static reference preserves the existing scene and reports the limitation', async () => {
+  for (const failure of ['load', 'mismatch']) {
+    const { c, config, requests, statuses } = fixture();
+    config.presets[0].initial_scene.avatar_pose = { bones: {} };
+    c.requestSigmaSceneState = async () => [{ filename: 'ava.glb' }];
+    if (failure === 'mismatch') c.matchesReferencePose = async () => false;
+    c.console = { warn() {} };
+    let loads = 0;
+    c.applyScenePresetObjectsToSigma = async () => { loads++; throw new Error('missing asset'); };
+    await c.runLiveRigPreview();
+    assert.equal(loads, failure === 'load' ? 1 : 0);
+    assert.equal(requests.length, 1);
+    assert.match(statuses.at(-1).message, /existing scene was preserved/);
+  }
+});
+
 test('validation and backend failures stay visible after the dialog is dismissed', async () => {
   for (const failure of ['validation', 'missing']) {
     const { c, statuses } = fixture();

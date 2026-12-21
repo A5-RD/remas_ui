@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="styles.css?v=20261218no-overlay" />
   <script src="page-resources.js"></script>
   <!-- Simulation logic -->
-  <script type="module" src="simulation.js?v=20261218live-status"></script>
+  <script type="module" src="simulation.js?v=20261220seated-pose-guard"></script>
 
 </head>
 <body>
@@ -161,6 +161,7 @@
           <small id="simulation-scene-upload-status" role="status" aria-live="polite">Leave empty to reuse your saved configuration or the default.</small>
         </div>
         <div class="simulation-field">Uploading a Maps ZIP replaces all Maps in the active Map storage (Firebase when deployed, local files in local mode); it does not merge them. When a ZIP is uploaded, the scene JSON chooses the starting Map; otherwise the first filename in sorted ZIP order is used. Without a ZIP, live planning uses the selected Map. JSON and ZIP uploads are saved separately, even if a later step fails. Scene placement and pose depend on the available Sigma assets.</div>
+        <div class="simulation-field">The browser live preview cannot currently reproduce Blender's seated starting pose or rig constraints. For a scene with a Blender starting pose, it shows the matching static reference when available rather than playing an incorrect animation. An accurate moving, orbitable preview requires Blender-baked animation.</div>
         <div style="display:none">
         <label class="simulation-field">
           <span>Simulation avatar</span>
@@ -197,7 +198,7 @@
           <textarea id="simulation-prompt-input" rows="3" placeholder="Ex: Ava plays the piano with focused, joyful energy."></textarea>
         </label>
         <div class="simulation-field">Buffered clips are planned and rendered one at a time, with waits between clips. Each starts from the same Map and pose; there is no continuity. The scene prompt is not used for buffered clips, and the separate render is not guaranteed to use the returned plan.</div>
-        <div class="simulation-field">Experimental live rig preview requires one compatible rigged GLB or glTF already loaded in Sigma. Bone axes and rest semantics are approximated when converting Blender Z-up to glTF Y-up; this is not a Blender match or physics. Root motion, scene prompt and camera placement are not applied in Sigma. One precomputed plan plays once; there is no continuous AI or stimulus processing.</div>
+        <div class="simulation-field">Experimental live rig preview uses a compatible rigged GLB or glTF in Sigma. Bone axes and rest semantics are approximate; Blender constraints and physics are not evaluated. Scene prompt and camera placement from the live plan are not applied. One precomputed plan plays once; there is no continuous AI or stimulus processing.</div>
         <label class="simulation-field"><span><input id="simulation-live-consent" type="checkbox" style="width:auto;"> I understand and opt in to the approximate axis and rest-pose mapping.</span></label>
         </div>
         <div id="simulation-run-status" role="status" aria-live="polite">Choose a starting Map and duration, then run live in-scene motion with Ava and the currently loaded scene objects.</div>

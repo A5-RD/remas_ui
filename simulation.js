@@ -1047,6 +1047,7 @@ function initializeSimulation() {
 
   async function applyScenePresetObjectsToSigma(config, {
     referenceOnly = false,
+    requireReference = false,
     preserveExisting = false,
     replaceFilenames = null,
     preferRiggedAvatar = false,
@@ -1074,7 +1075,10 @@ function initializeSimulation() {
       }
     }
     if (referenceUrl && !preferRiggedAvatar) {
-      if (referencePreviewLoading) return;
+      if (referencePreviewLoading) {
+        if (requireReference) throw new Error('The seated reference is still loading.');
+        return;
+      }
       referencePreviewLoading = true;
       try {
         sigmaBtn.click();
@@ -1089,13 +1093,13 @@ function initializeSimulation() {
       } catch (error) {
         const detail = String(error?.message || error || 'unknown error');
         console.warn('[simulation] seated reference preview load failed; falling back to preset objects', detail);
-        if (referenceOnly) throw error;
+        if (referenceOnly || requireReference) throw error;
         if (!simulationSession) setSimulationStatus(`Seated preview load failed (${detail}). Falling back to preset scene objects…`, 'info');
       } finally {
         referencePreviewLoading = false;
       }
     }
-    if (referenceOnly) throw new Error('The seated reference asset is not available on this server');
+    if (referenceOnly || requireReference) throw new Error('The matching seated reference asset is not available on this server');
     const posePreviewUnavailable = Boolean(initialScene.avatar_pose);
     if (posePreviewUnavailable) {
       document.getElementById('sigma-iframe')?.contentWindow?.postMessage({
@@ -1252,6 +1256,35 @@ function initializeSimulation() {
       const config = await readApiResponse(configResponse, 'Scene configuration');
       if (!isCurrentSession(session)) return;
       if (configFile) sceneConfigInput.value = '';
+      const presets = Array.isArray(config.presets) ? config.presets :
+        Object.entries(config.presets || {}).map(([id, value]) => ({ id, ...(value || {}) }));
+      const preset = presets.find((item) => item.id === config.default) || presets[0];
+      if (preset?.initial_scene?.avatar_pose) {
+        // The GLB is not a Blender runtime: applying a plan to its rest pose
+        // cannot reproduce the preset's constraint-evaluated seated pose.
+        let referenceShown = false;
+        try {
+          const sceneState = await requestSigmaSceneState();
+          if (!isCurrentSession(session)) return;
+          const matches = isReferenceScene(preset.initial_scene) &&
+            await matchesReferencePose(preset.initial_scene.avatar_pose);
+          if (!isCurrentSession(session)) return;
+          if (matches && sceneState.some((item) => item.filename === referencePreviewFilename)) {
+            referenceShown = true;
+          } else if (matches) {
+            const stems = new Set(collectPresetSceneObjects(config).map((item) => sceneFilenameStem(item.filename)));
+            const replaceFilenames = sceneState.filter((item) => isAvatarSceneObject(item.filename) ||
+              stems.has(sceneFilenameStem(item.filename))).map((item) => item.filename);
+            await applyScenePresetObjectsToSigma(config, { requireReference: true, replaceFilenames });
+            if (!isCurrentSession(session)) return;
+            referenceShown = true;
+          }
+        } catch (error) {
+          if (!isCurrentSession(session)) return;
+          console.warn('[simulation] Could not restore the seated reference', error);
+        }
+        throw new Error(`The browser live preview cannot apply this Blender starting pose or its rig constraints. ${referenceShown ? 'The static seated reference is shown instead.' : 'The matching static seated reference could not be displayed; the existing scene was preserved.'} Blender-baked animation is needed for an accurate moving preview.`);
+      }
       if (zipFile) {
         setSimulationStatus('Uploading starting Maps…', 'info');
         const zipResponse = await fetch(`${apiBase}/api/blender/memory-snapshots`, {
@@ -1277,25 +1310,10 @@ function initializeSimulation() {
       const sceneState = await requestSigmaSceneState();
       if (!isCurrentSession(session)) return;
       latestSigmaSceneState = sceneState;
-      const currentPreset = Array.isArray(config.presets) && config.presets.find((item) => item.id === config.default);
-      const currentReferenceMatches = currentPreset && isReferenceScene(currentPreset.initial_scene) &&
-        await matchesReferencePose(currentPreset.initial_scene?.avatar_pose);
-      const hasReferencePreviewLoaded = sceneState.some((item) => item.filename === referencePreviewFilename);
-      if (!isCurrentSession(session)) return;
-      if (!currentReferenceMatches || !hasReferencePreviewLoaded) {
-        const presetStems = new Set(collectPresetSceneObjects(config).map((item) => sceneFilenameStem(item.filename)));
-        const replaceFilenames = sceneState.filter((item) => isAvatarSceneObject(item.filename) ||
-          presetStems.has(sceneFilenameStem(item.filename))).map((item) => item.filename);
-        await applyScenePresetObjectsToSigma(config, { replaceFilenames });
-      } else {
-        // The seated reference file is a static baked pose and cannot drive live rig motion.
-        // Replace it with actual rigged scene objects before requesting a live plan.
-        await applyScenePresetObjectsToSigma(config, {
-          replaceFilenames: [referencePreviewFilename],
-          preserveExisting: true,
-          preferRiggedAvatar: true,
-        });
-      }
+      const presetStems = new Set(collectPresetSceneObjects(config).map((item) => sceneFilenameStem(item.filename)));
+      const replaceFilenames = sceneState.filter((item) => isAvatarSceneObject(item.filename) ||
+        presetStems.has(sceneFilenameStem(item.filename))).map((item) => item.filename);
+      await applyScenePresetObjectsToSigma(config, { replaceFilenames, preferRiggedAvatar: true });
       if (!isCurrentSession(session)) return;
       setSimulationStatus('Requesting an experimental live plan…', 'info');
       const response = await postSimulationJson('/playback/live-plan', {
