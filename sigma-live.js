@@ -76,7 +76,13 @@ export function createLivePreview(THREE, getModels, report) {
     validateMotion(motion, plan);
     const rig = findMotionRig(motion);
     // Bones are driven in world space; stop the scene graph overwriting them.
-    for (const { bone } of rig.targets) bone.matrixWorldAutoUpdate = false;
+    // Overriding the method works in every three.js version: older ones ignore
+    // matrixWorldAutoUpdate = false whenever a parent forces an update.
+    for (const { bone } of rig.targets) {
+      bone.updateMatrixWorld = function updateChildrenOnly(force) {
+        for (const child of this.children) child.updateMatrixWorld(force);
+      };
+    }
     // Culling bounds come from the bind pose, which may be far from this one.
     for (const mesh of rig.meshes) mesh.frustumCulled = false;
     active = {
@@ -195,7 +201,7 @@ export function createLivePreview(THREE, getModels, report) {
       throw new Error('Multiple rigged models match the live plan. Remove ambiguous rigs and try again.');
     }
     // A Blender motion may have driven this rig before; hand its bones back.
-    rig.object.traverse((node) => { if (node.isBone) node.matrixWorldAutoUpdate = true; });
+    rig.object.traverse((node) => { if (node.isBone) delete node.updateMatrixWorld; });
     const rest = new Map();
     const tracks = [];
     const missing = [];

@@ -2185,6 +2185,18 @@ function initializeSimulation() {
   let sigmaReady = false;
   let lastSigmaRequestId = 0;
 
+  function markSigmaReady() {
+    sigmaReady = true;
+    while (pendingSigmaModels.length) {
+      const { url, filename, requestId, options } = pendingSigmaModels.shift();
+      _sendToSigma(url, filename, requestId, options);
+    }
+  }
+
+  function pingSigma() {
+    document.getElementById('sigma-iframe')?.contentWindow?.postMessage({ type: 'get-scene-state' }, window.location.origin);
+  }
+
   // currently selected object list item (for deletion)
   let selectedObjectLi = null;
 
@@ -2208,6 +2220,9 @@ function initializeSimulation() {
       return;
     }
     if (event.source !== document.getElementById('sigma-iframe')?.contentWindow || event.origin !== window.location.origin) return;
+    // Any message proves Sigma is listening. Its one-time ready message may
+    // have been sent before this script finished loading the Firebase SDK.
+    markSigmaReady();
     if (event.data?.type === 'sigma-live-status') {
       const session = simulationSession;
       if (!session?.live || !isCurrentSession(session) || event.data.requestId !== session.liveId) return;
@@ -2222,22 +2237,15 @@ function initializeSimulation() {
       }
       return;
     }
-    if (event.data?.type === 'sigma-ready') {
-      sigmaReady = true;
-      while (pendingSigmaModels.length) {
-        const { url, filename, requestId, options } = pendingSigmaModels.shift();
-        _sendToSigma(url, filename, requestId, options);
-      }
-      return;
-    }
+    if (event.data?.type === 'sigma-ready') return;
 
     if (event.data?.type === 'sigma-load-ack') {
-      sigmaReady = true;
       console.info('[sigma] load request acknowledged:', event.data);
       return;
     }
 
     if (event.data?.type === 'sigma-model-progress') {
+      pendingSigmaLoadResolvers.get(event.data.requestId)?.keepAlive?.();
       if (pendingSigmaLoadResolvers.has(event.data.requestId) && (!simulationSession || simulationSession.live)) {
         setSimulationStatus(String(event.data.message || 'Loading model into Sigma…'), 'info');
       }
@@ -2286,13 +2294,9 @@ function initializeSimulation() {
   });
 
   const sigmaIframe = document.getElementById('sigma-iframe');
-  sigmaIframe?.addEventListener('load', () => {
-    sigmaReady = true;
-    while (pendingSigmaModels.length) {
-      const { url, filename, requestId, options } = pendingSigmaModels.shift();
-      _sendToSigma(url, filename, requestId, options);
-    }
-  });
+  sigmaIframe?.addEventListener('load', markSigmaReady);
+  // Sigma may already be running; its reply marks it ready.
+  pingSigma();
 
   function _sendToSigma(url, filename, requestId = 0, options = null) {
     const sigmaIframe = document.getElementById('sigma-iframe');
@@ -2312,21 +2316,32 @@ function initializeSimulation() {
       if (filename === referencePreviewFilename) timeoutMs = 300000;
       else if (lower.includes('ava') || lower.includes('avatar')) timeoutMs = 240000;
       else if (lower.includes('piano') || lower.includes('grand_piano')) timeoutMs = 150000;
-      const timeoutId = window.setTimeout(() => {
-        pendingSigmaLoadResolvers.delete(requestId);
-        const queuedIndex = pendingSigmaModels.findIndex((entry) => entry.requestId === requestId);
-        if (queuedIndex !== -1) pendingSigmaModels.splice(queuedIndex, 1);
-        document.getElementById('sigma-iframe')?.contentWindow?.postMessage({ type: 'cancel-model-load', requestId }, window.location.origin);
-        reject(new Error(`Timed out loading ${filename} in Sigma`));
-      }, timeoutMs);
+      let timeoutId;
+      // Limit silence, not total time: a slow download that is still
+      // progressing must not be cancelled.
+      const keepAlive = () => {
+        window.clearTimeout(timeoutId);
+        timeoutId = window.setTimeout(() => {
+          pendingSigmaLoadResolvers.delete(requestId);
+          const queuedIndex = pendingSigmaModels.findIndex((entry) => entry.requestId === requestId);
+          if (queuedIndex !== -1) pendingSigmaModels.splice(queuedIndex, 1);
+          document.getElementById('sigma-iframe')?.contentWindow?.postMessage({ type: 'cancel-model-load', requestId }, window.location.origin);
+          reject(new Error(queuedIndex !== -1
+            ? `Sigma never became ready to load ${filename}. Reload the page and try again.`
+            : `Timed out loading ${filename} in Sigma: no progress for ${Math.round(timeoutMs / 1000)} seconds`));
+        }, timeoutMs);
+      };
+      keepAlive();
       pendingSigmaLoadResolvers.set(requestId, {
         resolve: () => { window.clearTimeout(timeoutId); resolve(); },
         reject: (error) => { window.clearTimeout(timeoutId); reject(error); },
+        keepAlive,
       });
 
       const sent = _sendToSigma(downloadURL, filename, requestId, options);
       if (!sent) {
         pendingSigmaModels.push({ url: downloadURL, filename, requestId, options });
+        pingSigma();
       }
     });
   }
