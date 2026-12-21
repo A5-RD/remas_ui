@@ -5,7 +5,10 @@ import { readFile } from 'node:fs/promises';
 // Import as a module without requiring a package-wide module configuration.
 const source = await readFile(new URL('../sigma-live.js', import.meta.url), 'utf8');
 const REAL = await import('../vendor/three/build/three.module.js').catch(() => import('../vendor/three/three.module.js'));
-const { createLivePreview } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const asModule = (text) => `data:text/javascript;base64,${Buffer.from(text).toString('base64')}`;
+const soft = asModule(await readFile(new URL('../sigma-soft.js', import.meta.url), 'utf8'));
+const { createSoftParts } = await import(soft);
+const { createLivePreview } = await import(asModule(source.replace(/'\.\/sigma-soft\.js[^']*'/, `'${soft}'`)));
 
 class Vector3 {
   constructor(x = 0, y = 0, z = 0) { Object.assign(this, { x, y, z }); }
@@ -223,4 +226,111 @@ test('Blender motion is refused on incomplete, ambiguous or malformed input', ()
   assert.throws(start([['a.glb', one]], (p) => p.motion.matrices[0].pop()), /Invalid/);
   assert.throws(start([['a.glb', one]], (p) => { p.motion.frames = [1, 12]; }), /Invalid/);
   assert.throws(start([['a.glb', one]], (p) => { p.motion.space = 'other'; }), /Invalid/);
+});
+
+const packed = (rows) => Buffer.from(Int16Array.from(rows.flatMap((r) => r.map((v, i) => v - (i ? r[i - 1] : 0)))).buffer).toString('base64');
+const performancePayload = () => ({ version: 1, repeat: true,
+  plan: { frame_start: 1, frame_end: 72, fps: 12, bone_motions: [], root_motion: null },
+  motion: { version: 2, space: 'armature_deform_y_up', bones: ['DEF-b.L', 'DEF-a.L'], fps: 24, samples: 49, scale: 0.001,
+    first: [...row(1), ...row(0)], moving: [3], steps: packed([Array.from({ length: 49 }, (_, i) => 1000 + i * 10)]),
+    keys: [{ node: 'Key.060', midi: 60 }], key_scale: 1e-5, key_steps: packed([Array.from({ length: 49 }, (_, i) => (i === 24 ? -1500 : 0))]),
+    sound: { id: 'piece', start_seconds: 0.5, duration_seconds: 1.5 } } });
+
+function pianoModel() {
+  const piano = new REAL.Group();
+  piano.rotation.z = Math.PI / 2;
+  piano.scale.setScalar(2);
+  const key = new REAL.Object3D();
+  key.name = 'Key060';
+  key.userData.name = 'Key.060';
+  key.position.set(1, 2, 3);
+  piano.add(key);
+  return { piano, key };
+}
+
+test('a piano performance waits for its sound, follows it, presses keys straight down and restores them', async () => {
+  const { model } = skinnedModel();
+  const { piano, key } = pianoModel();
+  const messages = [], played = [];
+  let heard = null, stops = 0, load;
+  const sound = { ready: () => new Promise((resolve) => { load = resolve; }), play: (...args) => played.push(args),
+    position: () => heard, stop: () => { stops += 1; } };
+  const preview = createLivePreview(REAL, () => new Map([['ava.glb', model], ['piano.glb', piano]]), (...args) => messages.push(args), sound);
+  const height = () => key.getWorldPosition(new REAL.Vector3()).y;
+  piano.updateMatrixWorld(true);
+  const rest = height();
+  preview.start(performancePayload(), 'req', true);
+  assert.match(messages.at(-1)[2], /playing the piano.*repeats/);
+  preview.update(performance.now() + 1000);
+  assert.equal(height(), rest, 'nothing moves before the sound is ready');
+  load('buffer');
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(played, [['buffer', 0.5, 1.5]]);
+  heard = 0.5;        // one second into the motion, wherever the page clock is
+  preview.update(performance.now() + 40);
+  assert.ok(Math.abs(height() - rest + 0.015) < 1e-6, `${height() - rest}`);
+  heard = null;
+  preview.update(performance.now() + 60000);
+  assert.equal(played.length, 2, 'the sound restarts with each repeat');
+  preview.stop();
+  assert.deepEqual(key.position.toArray(), [1, 2, 3]);
+  assert.equal(stops, 1);
+});
+
+test('a performance still plays, and says so, when sound is unavailable', async () => {
+  const { model } = skinnedModel();
+  const { piano } = pianoModel();
+  const messages = [];
+  const sound = { ready: () => Promise.reject(new Error('blocked')), play: assert.fail, position: () => null, stop() {} };
+  const preview = createLivePreview(REAL, () => new Map([['ava.glb', model], ['piano.glb', piano]]), (...args) => messages.push(args), sound);
+  preview.start(performancePayload(), 'req', true);
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.match(messages.at(-1)[2], /without sound.*blocked/);
+  preview.stop();
+  assert.throws(() => createLivePreview(REAL, () => new Map([['ava.glb', model]]), () => {}).start(performancePayload(), 'r', true), /does not have the keys/);
+  const broken = performancePayload();
+  broken.motion.samples = 50;
+  assert.throws(() => preview.start(broken, 'r', true), /Invalid or unsupported/);
+});
+
+test('loose parts lag, sag and settle within reach while held parts stay put', () => {
+  // A strip hanging from a bone at the waist; the anchors hold its top edge.
+  const geometry = new REAL.PlaneGeometry(0.2, 0.6, 8, 24).translate(0, 0.7, 0);
+  const count = geometry.attributes.position.count;
+  geometry.setAttribute('skinIndex', new REAL.Uint16BufferAttribute(new Uint16Array(count * 4), 4));
+  geometry.setAttribute('skinWeight', new REAL.Float32BufferAttribute(Array.from({ length: count }, () => [1, 0, 0, 0]).flat(), 4));
+  const rig = new REAL.Group(), bone = new REAL.Bone();
+  const material = new REAL.MeshStandardMaterial();
+  const mesh = new REAL.SkinnedMesh(geometry, material);
+  mesh.name = 'BeltedShirtDress_1';
+  rig.add(bone, mesh);
+  mesh.bind(new REAL.Skeleton([bone]));
+  const spots = [], held = [];
+  for (let i = 0; i < count; i++) {
+    const y = geometry.attributes.position.getY(i);
+    spots.push(geometry.attributes.position.getX(i), y, 0);
+    held.push(y > 0.9 ? 255 : 0);
+  }
+  const base64 = (array) => Buffer.from(array.buffer).toString('base64');
+  const soft = createSoftParts(REAL, rig, [mesh], { dress: { object: 'BeltedShirtDress', point_scale: 1e-4,
+    points: base64(Int16Array.from(spots, (v) => Math.round(v * 1e4))), held: base64(Uint8Array.from(held)) } });
+  assert.equal(soft.parts.length, 1);
+  assert.notEqual(mesh.material, material);
+  const [part] = soft.parts;
+  const far = () => Array.from({ length: part.count }, (_, i) => Math.hypot(...[0, 1, 2].map((c) => part.place[i * 3 + c] - part.goal[i * 3 + c])));
+  let most = 0;
+  for (let frame = 0; frame < 600; frame++) {
+    bone.position.x = 0.1 * Math.sin(frame / 10);
+    rig.updateMatrixWorld(true);
+    soft.update(1 / 60);
+    far().forEach((distance, i) => {
+      assert.ok(distance <= part.settings.reach * part.loose[i] + 1e-6 || part.loose[i] < 0.01, 'stays within reach');
+      if (part.loose[i] < 0.01) assert.ok(distance < 1e-6, 'held cloth follows the body');
+      most = Math.max(most, distance);
+    });
+  }
+  assert.ok(most > 0.02, `the hem visibly moves (${most})`);
+  soft.dispose();
+  assert.equal(mesh.material, material);
+  assert.equal(geometry.attributes.softLink, undefined);
 });

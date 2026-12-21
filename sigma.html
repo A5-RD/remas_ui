@@ -94,7 +94,8 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-    import { createLivePreview } from './sigma-live.js?v=20261221clock';
+    import { createLivePreview } from './sigma-live.js?v=20261221piano';
+    import { createLiveSound } from './sigma-sound.js?v=20261221piano';
 
     if (location.hostname === '127.0.0.1') {
       THREE.DefaultLoadingManager.setURLModifier(url => {
@@ -174,7 +175,10 @@
     function reportLive(requestId, level, message, playing) {
       window.parent.postMessage({ type: 'sigma-live-status', requestId, level, message, playing }, window.location.origin);
     }
-    const livePreview = createLivePreview(THREE, () => loadedModels, reportLive);
+    const liveSound = createLiveSound();
+    // The page around Sigma calls this from the Simulate live click.
+    window.prepareLiveSound = () => liveSound.prepare();
+    const livePreview = createLivePreview(THREE, () => loadedModels, reportLive, liveSound);
     animate();
     const modelListEl = document.getElementById('model-list');
     const dropHint = document.getElementById('drop-hint');

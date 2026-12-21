@@ -1261,6 +1261,8 @@ function initializeSimulation() {
     sigmaBtn.click();
     startSimulationProgress(session);
     setSimulationStatus('Preparing live simulation…', 'info');
+    // Browsers allow sound only from a click, so ask for it now, not when the motion arrives.
+    document.getElementById('sigma-iframe').contentWindow?.prepareLiveSound?.();
     try {
       if (!session.user) throw new Error('User not authenticated.');
       const fps = Number(simulationLiveFps.value);
@@ -1346,6 +1348,8 @@ function initializeSimulation() {
         }
         const response = await postSimulationJson('/playback/live-motion', {
           ...planRequest, avatar_filename: avatarBlend,
+          // N/A plays the whole piece; a number plays that many seconds of it.
+          piano_performance: configuredDuration === 'N/A' ? 'full' : 'clip',
         }, session, session.liveId);
         payload = await readApiResponse(response, 'Live motion');
         baking = false;
@@ -2251,7 +2255,10 @@ function initializeSimulation() {
 
     if (event.data?.type === 'sigma-model-progress') {
       pendingSigmaLoadResolvers.get(event.data.requestId)?.keepAlive?.();
-      if (pendingSigmaLoadResolvers.has(event.data.requestId) && (!simulationSession || simulationSession.live)) {
+      // A load may outlive the simulation that asked for it; it must not cover up
+      // that simulation's result or error message.
+      const load = pendingSigmaLoadResolvers.get(event.data.requestId);
+      if (load && load.session === simulationSession && (!simulationSession || simulationSession.live)) {
         setSimulationStatus(String(event.data.message || 'Loading model into Sigma…'), 'info');
       }
       return;
@@ -2338,6 +2345,7 @@ function initializeSimulation() {
       };
       keepAlive();
       pendingSigmaLoadResolvers.set(requestId, {
+        session: simulationSession,
         resolve: () => { window.clearTimeout(timeoutId); resolve(); },
         reject: (error) => { window.clearTimeout(timeoutId); reject(error); },
         keepAlive,

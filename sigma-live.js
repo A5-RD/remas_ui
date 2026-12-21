@@ -3,9 +3,55 @@
 //   Rigify constraints and IK. These are applied exactly, with no retargeting.
 // - otherwise: an experimental conversion of Blender pose-local tracks. This is
 //   an axis approximation, not a rig retargeter.
+// A piano performance also brings its key movement and sound, and lets the
+// dress and hair flow.
+import { createSoftParts } from './sigma-soft.js?v=20261221piano';
+
 const REPEAT_BLEND_SECONDS = 0.5;
 
-export function createLivePreview(THREE, getModels, report) {
+function unpack(text, count, samples, scale) {
+  const bytes = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  if (bytes.length !== count * samples * 2) throw new Error('Invalid or unsupported Blender motion.');
+  const steps = new Int16Array(bytes.buffer);
+  const values = new Float32Array(count * samples);
+  for (let row = 0; row < count; row++) {
+    let sum = 0;
+    for (let i = row * samples; i < (row + 1) * samples; i++) {
+      sum += steps[i];
+      values[i] = sum * scale;
+    }
+  }
+  return values;
+}
+
+// A performance is stored per channel; read it as one row of numbers per sample.
+function openPerformance(motion) {
+  const { bones, samples, scale, first, moving, keys, key_scale: keyScale, sound, fps } = motion;
+  const width = Array.isArray(bones) ? bones.length * 12 : 0;
+  if (motion.space !== 'armature_deform_y_up' || !width || new Set(bones).size !== bones.length ||
+      bones.some((name) => typeof name !== 'string' || !name) || !Number.isInteger(samples) || samples < 2 ||
+      !Number.isInteger(fps) || fps < 12 || fps > 60 || !Number.isFinite(scale) || !Number.isFinite(keyScale) ||
+      !Array.isArray(first) || first.length !== width || !first.every(Number.isFinite) ||
+      !Array.isArray(moving) || moving.some((i) => !Number.isInteger(i) || i < 0 || i >= width) ||
+      !Array.isArray(keys) || keys.some((key) => typeof key?.node !== 'string') ||
+      typeof motion.steps !== 'string' || typeof motion.key_steps !== 'string' ||
+      (sound && ![sound.start_seconds, sound.duration_seconds].every(Number.isFinite))) {
+    throw new Error('Invalid or unsupported Blender motion.');
+  }
+  const channels = unpack(motion.steps, moving.length, samples, scale);
+  const travel = unpack(motion.key_steps, keys.length, samples, keyScale);
+  return {
+    ...motion, steps: null, key_steps: null, frames: Array.from({ length: samples }, (_, i) => i + 1), travel,
+    matrices: { length: samples },
+    row(i) {
+      const row = Float32Array.from(first);
+      for (let c = 0; c < moving.length; c++) row[moving[c]] = channels[c * samples + i];
+      return row;
+    },
+  };
+}
+
+export function createLivePreview(THREE, getModels, report, sound = null) {
   let active = null;
   const axis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
   const axisInverse = axis.clone().invert();
@@ -13,6 +59,7 @@ export function createLivePreview(THREE, getModels, report) {
   const sourceName = (node) => node.userData?.name || node.name;
 
   function validateMotion(motion, plan) {
+    if (motion?.row) return;       // already checked by openPerformance
     const width = Array.isArray(motion?.bones) ? motion.bones.length * 12 : 0;
     if (motion?.version !== 1 || motion.space !== 'armature_deform_y_up' || !width ||
         motion.bones.some((name) => typeof name !== 'string' || !name) || new Set(motion.bones).size !== motion.bones.length ||
@@ -63,12 +110,21 @@ export function createLivePreview(THREE, getModels, report) {
       else high = mid;
     }
     let t = high === low ? 0 : Math.min(1, Math.max(0, (frame - frames[low]) / (frames[high] - frames[low])));
-    let a = matrices[low], b = matrices[high];
+    const row = (i) => state.motion.row ? state.motion.row(i) : matrices[i];
+    let from = low, to = high;
     if (frame > frames[last] && state.repeat) {
       // Between repeats, ease from the last sample back to the first.
       t = Math.min(1, (frame - frames[last]) / (state.plan.fps * REPEAT_BLEND_SECONDS));
-      a = matrices[last];
-      b = matrices[0];
+      from = last;
+      to = 0;
+    }
+    const a = row(from), b = row(to);
+    for (const key of state.keys || []) {
+      const { travel } = state.motion;
+      const at = key.index * frames.length;
+      const offset = travel[at + from] + (travel[at + to] - travel[at + from]) * t;
+      // Heights are metres straight up, whatever the piano's own axes are.
+      key.node.position.copy(key.base).addScaledVector(key.up, offset);
     }
     state.rig.updateWorldMatrix(true, false);
     for (const { bone, index, bind } of state.targets) {
@@ -104,7 +160,45 @@ export function createLivePreview(THREE, getModels, report) {
     posed.add(object);
   }
 
-  function startMotion(payload, requestId, rootMotionKeys) {
+  // The performance's keys, on whichever loaded model has all of them.
+  function findKeys(motion) {
+    if (!motion.keys?.length) return [];
+    for (const [, object] of getModels()) {
+      const nodes = new Map();
+      object.traverse((node) => { if (!nodes.has(sourceName(node))) nodes.set(sourceName(node), node); });
+      if (!motion.keys.every((key) => nodes.has(key.node))) continue;
+      object.updateWorldMatrix(true, true);
+      return motion.keys.map((key, index) => {
+        const node = nodes.get(key.node);
+        const up = new THREE.Vector3(0, 1, 0).applyMatrix3(
+          new THREE.Matrix3().setFromMatrix4(node.parent.matrixWorld).invert());
+        return { node, index, up, base: node.position.clone() };
+      });
+    }
+    throw new Error('The piano in Sigma does not have the keys this performance plays. Load the piano from your scene file.');
+  }
+
+  function startPerformance(payload, requestId, rootMotionKeys) {
+    const motion = openPerformance(payload.motion);
+    const plan = { ...payload.plan, fps: motion.fps, frame_start: 1, frame_end: motion.samples };
+    startMotion({ ...payload, plan, motion }, requestId, rootMotionKeys, findKeys(motion));
+    const state = active;
+    if (!motion.sound || !sound) return;
+    // Hold the opening pose until the sound can start with the motion.
+    state.waiting = true;
+    sound.ready(motion.sound.id).then((buffer) => {
+      if (active !== state) return;
+      state.buffer = buffer;
+      sound.play(buffer, motion.sound.start_seconds, motion.sound.duration_seconds);
+    }, (error) => {
+      if (active === state) report(requestId, 'info', `Playing without sound. ${error.message || error}`, true);
+    }).finally(() => {
+      state.waiting = false;
+      state.startedAt = performance.now();
+    });
+  }
+
+  function startMotion(payload, requestId, rootMotionKeys, keys = []) {
     const { plan, motion } = payload;
     validateMotion(motion, plan);
     const rig = findMotionRig(motion);
@@ -115,11 +209,15 @@ export function createLivePreview(THREE, getModels, report) {
       startedAt: performance.now(), ended: false,
       // Repeating a motion that travels would snap the avatar back each time.
       repeat: payload.repeat === true && !rootMotionKeys && motion.frames.length > 1,
+      keys, soft: null, updatedAt: null,
     };
     applyMotion(active, plan.frame_start);
     rig.object.visible = true;
+    rig.object.updateMatrixWorld(true);
+    active.soft = createSoftParts(THREE, rig.object, rig.meshes, motion);
     posed.add(rig.object);
-    report(requestId, 'info', active.repeat
+    if (motion.sound) report(requestId, 'info', `Ava is playing the piano.${active.repeat ? ' The piece repeats until you press Stop.' : ''}`, true);
+    else report(requestId, 'info', active.repeat
       ? 'Playing the motion from your Map on repeat. Press Stop to end it.'
       : 'Playing the motion from your Map.', true);
   }
@@ -130,6 +228,9 @@ export function createLivePreview(THREE, getModels, report) {
       // Return to the scene's starting posture, not the GLB's unposed rig.
       active.rig.position.copy(active.rigBasePosition);
       applyMotion(active, active.plan.frame_start);
+      for (const key of active.keys) key.node.position.copy(key.base);
+      active.soft?.dispose();
+      if (active.motion.sound) sound?.stop();
       active = null;
       return;
     }
@@ -173,6 +274,10 @@ export function createLivePreview(THREE, getModels, report) {
         !Number.isInteger(plan.frame_end) || plan.frame_start < 1 || plan.frame_end < plan.frame_start ||
         !Number.isInteger(plan.fps) || plan.fps < 12 || plan.fps > 60 || !Array.isArray(plan.bone_motions)) {
       throw new Error('Invalid or unsupported live plan.');
+    }
+    if (payload.motion?.version === 2) {
+      startPerformance(payload, requestId, parseRootMotion(plan));
+      return;
     }
     if (payload.motion) {
       startMotion(payload, requestId, parseRootMotion(plan));
@@ -305,13 +410,35 @@ export function createLivePreview(THREE, getModels, report) {
     return a.value.map((value, i) => value + (b.value[i] - value) * t);
   }
 
+  function flow(now) {
+    active.rig.updateMatrixWorld(true);
+    active.soft?.update(active.updatedAt === null ? 0 : (now - active.updatedAt) / 1000);
+    active.updatedAt = now;
+  }
+
   function update(now) {
     if (!active || active.ended) return;
     const { plan, rest, tracks, rootMotionKeys, rigBasePosition } = active;
-    const elapsed = Math.max(0, now - active.startedAt) * plan.fps / 1000;
+    if (active.waiting) return;
+    let seconds = Math.max(0, now - active.startedAt) / 1000;
+    if (active.buffer) {
+      // Follow the sound, so hands and notes cannot drift apart.
+      const heard = sound.position();
+      const { start_seconds: lead, duration_seconds: length } = active.motion.sound;
+      if (heard !== null && heard < length) {
+        seconds = Math.max(0, heard + lead);
+        active.startedAt = now - seconds * 1000;
+      }
+    }
+    const elapsed = seconds * plan.fps;
     if (active.repeat) {
       const cycle = plan.frame_end - plan.frame_start + plan.fps * REPEAT_BLEND_SECONDS;
-      applyMotion(active, plan.frame_start + elapsed % cycle);
+      if (active.buffer && elapsed >= cycle) {
+        active.startedAt = now;
+        sound.play(active.buffer, active.motion.sound.start_seconds, active.motion.sound.duration_seconds);
+        applyMotion(active, plan.frame_start);
+      } else applyMotion(active, plan.frame_start + elapsed % cycle);
+      flow(now);
       return;
     }
     const frame = Math.min(plan.frame_end, plan.frame_start + elapsed);
@@ -325,8 +452,10 @@ export function createLivePreview(THREE, getModels, report) {
       );
     }
 
-    if (active.motion) applyMotion(active, frame);
-    else for (const track of tracks) {
+    if (active.motion) {
+      applyMotion(active, frame);
+      flow(now);
+    } else for (const track of tracks) {
       const value = sample(track.keys, frame);
       const original = rest.get(track.bone);
       if (track.property === 'location') {
@@ -339,6 +468,7 @@ export function createLivePreview(THREE, getModels, report) {
     }
     if (frame >= plan.frame_end) {
       active.ended = true;
+      if (active.buffer) sound.stop();
       report(active.requestId, 'info', active.motion
         ? 'Motion finished. Press Stop to return to the starting pose.'
         : `Preview ended and is frozen. Stop restores the original pose. ${active.notes}`, false);
