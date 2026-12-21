@@ -94,8 +94,9 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-    import { createLivePreview } from './sigma-live.js?v=20261221piano';
-    import { createLiveSound } from './sigma-sound.js?v=20261221piano';
+    import { createLivePreview } from './sigma-live.js?v=20261221fabric';
+    import { loadFabric } from './sigma-fabric.js?v=20261221fabric';
+    import { createLiveSound } from './sigma-sound.js?v=20261221fabric';
 
     if (location.hostname === '127.0.0.1') {
       THREE.DefaultLoadingManager.setURLModifier(url => {
@@ -177,8 +178,11 @@
     }
     const liveSound = createLiveSound();
     // The page around Sigma calls this from the Simulate live click.
-    window.prepareLiveSound = () => liveSound.prepare();
-    const livePreview = createLivePreview(THREE, () => loadedModels, reportLive, liveSound);
+    window.prepareLiveSound = () => {
+      liveSound.prepare();
+      loadFabric('ava-symbolic-piano-c675761bb592').catch(() => {});
+    };
+    const livePreview = createLivePreview(THREE, () => loadedModels, reportLive, liveSound, loadFabric);
     animate();
     const modelListEl = document.getElementById('model-list');
     const dropHint = document.getElementById('drop-hint');

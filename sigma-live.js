@@ -5,7 +5,8 @@
 //   an axis approximation, not a rig retargeter.
 // A piano performance also brings its key movement and sound, and lets the
 // dress and hair flow.
-import { createSoftParts } from './sigma-soft.js?v=20261221piano';
+import { createFabric } from './sigma-fabric.js?v=20261221fabric';
+import { createSoftParts } from './sigma-soft.js?v=20261221fabric';
 
 const REPEAT_BLEND_SECONDS = 0.5;
 
@@ -51,7 +52,7 @@ function openPerformance(motion) {
   };
 }
 
-export function createLivePreview(THREE, getModels, report, sound = null) {
+export function createLivePreview(THREE, getModels, report, sound = null, loadFabric = null) {
   let active = null;
   const axis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
   const axisInverse = axis.clone().invert();
@@ -183,16 +184,26 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
     const plan = { ...payload.plan, fps: motion.fps, frame_start: 1, frame_end: motion.samples };
     startMotion({ ...payload, plan, motion }, requestId, rootMotionKeys, findKeys(motion));
     const state = active;
-    if (!motion.sound || !sound) return;
-    // Hold the opening pose until the sound can start with the motion.
+    if (!motion.sound) return;
+    // Hold the opening pose until the dress and the sound can start with the motion.
     state.waiting = true;
-    sound.ready(motion.sound.id).then((buffer) => {
+    const dressed = loadFabric ? loadFabric(motion.sound.id).then((data) => {
       if (active !== state) return;
+      // Blender's own cloth moves the dress; only the hair is left to work out here.
+      state.soft.dispose();
+      state.fabric = createFabric(THREE, state.rig, state.meshes, data);
+      state.soft = createSoftParts(THREE, state.rig, state.meshes, state.fabric ? { ...motion, dress: null } : motion);
+      state.rig.updateMatrixWorld(true);
+      state.fabric?.update(0);
+    }).catch((error) => console.warn('Using the simpler dress motion.', error)) : Promise.resolve();
+    dressed.then(() => (sound && active === state ? sound.ready(motion.sound.id) : null)).then((buffer) => {
+      if (active !== state || !buffer) return;
       state.buffer = buffer;
       sound.play(buffer, motion.sound.start_seconds, motion.sound.duration_seconds);
     }, (error) => {
       if (active === state) report(requestId, 'info', `Playing without sound. ${error.message || error}`, true);
     }).finally(() => {
+      if (active !== state) return;
       state.waiting = false;
       state.startedAt = performance.now();
     });
@@ -204,12 +215,12 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
     const rig = findMotionRig(motion);
     takeOverBones(rig);
     active = {
-      requestId, rig: rig.object, targets: rig.targets, motion, plan, rootMotionKeys,
+      requestId, rig: rig.object, meshes: rig.meshes, targets: rig.targets, motion, plan, rootMotionKeys,
       rigBasePosition: rig.object.position.clone(),
       startedAt: performance.now(), ended: false,
       // Repeating a motion that travels would snap the avatar back each time.
       repeat: payload.repeat === true && !rootMotionKeys && motion.frames.length > 1,
-      keys, soft: null, updatedAt: null,
+      keys, soft: null, fabric: null, updatedAt: null,
     };
     applyMotion(active, plan.frame_start);
     rig.object.visible = true;
@@ -230,6 +241,7 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
       applyMotion(active, active.plan.frame_start);
       for (const key of active.keys) key.node.position.copy(key.base);
       active.soft?.dispose();
+      active.fabric?.dispose();
       if (active.motion.sound) sound?.stop();
       active = null;
       return;
@@ -410,8 +422,9 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
     return a.value.map((value, i) => value + (b.value[i] - value) * t);
   }
 
-  function flow(now) {
+  function flow(now, seconds) {
     active.rig.updateMatrixWorld(true);
+    active.fabric?.update(seconds);
     active.soft?.update(active.updatedAt === null ? 0 : (now - active.updatedAt) / 1000);
     active.updatedAt = now;
   }
@@ -438,7 +451,7 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
         sound.play(active.buffer, active.motion.sound.start_seconds, active.motion.sound.duration_seconds);
         applyMotion(active, plan.frame_start);
       } else applyMotion(active, plan.frame_start + elapsed % cycle);
-      flow(now);
+      flow(now, (elapsed % cycle) / plan.fps);
       return;
     }
     const frame = Math.min(plan.frame_end, plan.frame_start + elapsed);
@@ -454,7 +467,7 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
 
     if (active.motion) {
       applyMotion(active, frame);
-      flow(now);
+      flow(now, (frame - plan.frame_start) / plan.fps);
     } else for (const track of tracks) {
       const value = sample(track.keys, frame);
       const original = rest.get(track.bone);

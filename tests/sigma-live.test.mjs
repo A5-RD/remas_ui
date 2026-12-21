@@ -8,7 +8,10 @@ const REAL = await import('../vendor/three/build/three.module.js').catch(() => i
 const asModule = (text) => `data:text/javascript;base64,${Buffer.from(text).toString('base64')}`;
 const soft = asModule(await readFile(new URL('../sigma-soft.js', import.meta.url), 'utf8'));
 const { createSoftParts } = await import(soft);
-const { createLivePreview } = await import(asModule(source.replace(/'\.\/sigma-soft\.js[^']*'/, `'${soft}'`)));
+const fabricModule = asModule(await readFile(new URL('../sigma-fabric.js', import.meta.url), 'utf8'));
+const { createFabric, openFabric } = await import(fabricModule);
+const { createLivePreview } = await import(asModule(source.replace(/'\.\/sigma-soft\.js[^']*'/, `'${soft}'`)
+  .replace(/'\.\/sigma-fabric\.js[^']*'/, `'${fabricModule}'`)));
 
 class Vector3 {
   constructor(x = 0, y = 0, z = 0) { Object.assign(this, { x, y, z }); }
@@ -263,6 +266,7 @@ test('a piano performance waits for its sound, follows it, presses keys straight
   assert.match(messages.at(-1)[2], /playing the piano.*repeats/);
   preview.update(performance.now() + 1000);
   assert.equal(height(), rest, 'nothing moves before the sound is ready');
+  await new Promise((resolve) => setTimeout(resolve));
   load('buffer');
   await new Promise((resolve) => setTimeout(resolve));
   assert.deepEqual(played, [['buffer', 0.5, 1.5]]);
@@ -333,4 +337,92 @@ test('loose parts lag, sag and settle within reach while held parts stay put', (
   soft.dispose();
   assert.equal(mesh.material, material);
   assert.equal(geometry.attributes.softLink, undefined);
+});
+
+// Four points of cloth, the first fastened, whose only shape lifts them one unit up.
+function clothFile() {
+  const arrays = {
+    rest: Float32Array.of(0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1), source: Uint32Array.of(0, 1, 2, 3),
+    shapeScale: Float32Array.of(1 / 100), amounts: Float32Array.of(0, 1, 2, 3, 4),
+    link: Uint16Array.from([0, 1, 2, 3].flatMap((i) => [i, 0, 0, 0])), faces: Uint16Array.of(0, 3, 2, 1),
+    mean: new Int16Array(12), linkWeight: Uint8Array.from([0, 1, 2, 3].flatMap(() => [255, 0, 0, 0])),
+    free: Uint8Array.of(0, 255, 255, 255), shapes: Int8Array.of(0, 0, 0, 0, 100, 0, 0, 100, 0, 0, 100, 0),
+  };
+  const types = { Float32Array: 'f4', Uint32Array: 'u4', Uint16Array: 'u2', Int16Array: 'i2', Uint8Array: 'u1', Int8Array: 'i1' };
+  const header = { version: 1, fps: 2, frames: 5, points: 4, rank: 1, meanScale: 1, parts: [{ material: 'skirt', vertices: 4 }], arrays: {} };
+  const body = [];
+  let size = 0;
+  for (const [name, array] of Object.entries(arrays)) {
+    header.arrays[name] = { type: types[array.constructor.name], offset: size, length: array.length };
+    const padded = Buffer.alloc(Math.ceil(array.byteLength / 4) * 4);
+    Buffer.from(array.buffer).copy(padded);
+    body.push(padded);
+    size += padded.length;
+  }
+  let text = JSON.stringify(header);
+  text = text.padEnd(Math.ceil(text.length / 4) * 4);
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(text.length);
+  const file = Buffer.concat([length, Buffer.from(text), ...body]);
+  return file.buffer.slice(file.byteOffset, file.byteOffset + file.length);
+}
+
+function clothMesh(rig) {
+  const geometry = new REAL.BufferGeometry();
+  geometry.setAttribute('position', new REAL.Float32BufferAttribute([0, 0.5, 0, 1, 0.5, 0, 1, 0.5, 1, 0, 0.5, 1], 3));
+  geometry.setAttribute('skinIndex', new REAL.Uint16BufferAttribute(new Uint16Array(16), 4));
+  geometry.setAttribute('skinWeight', new REAL.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4));
+  const bone = new REAL.Bone();
+  const mesh = new REAL.SkinnedMesh(geometry, new REAL.MeshStandardMaterial({ name: 'skirt' }));
+  rig.add(bone, mesh);
+  mesh.bind(new REAL.Skeleton([bone]));
+  rig.updateMatrixWorld(true);
+  return mesh;
+}
+
+test('the simulated dress follows its recording, stays fastened, eases on a repeat and is restored', () => {
+  const rig = new REAL.Group();
+  const mesh = clothMesh(rig);
+  const { material } = mesh, { position } = mesh.geometry.attributes;
+  const fabric = createFabric(REAL, rig, [mesh], openFabric(clothFile()));
+  // Fastened points keep the garment's shape; free ones start where the simulation did.
+  assert.deepEqual([...mesh.geometry.attributes.position.array], [0, 0.5, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1]);
+  const height = (point) => fabric.texels[point * 4 + 1];
+  fabric.update(0.75);      // between two recorded moments
+  assert.equal(height(0), 0);
+  assert.ok(Math.abs(height(1) - 1.5) < 1e-5, `${height(1)}`);
+  fabric.update(2);
+  assert.ok(Math.abs(height(1) - 4) < 1e-5);
+  fabric.update(2.25);      // past the end it turns back instead of freezing
+  assert.ok(Math.abs(height(1) - 3.5) < 0.1, `${height(1)}`);
+  fabric.update(2);
+  assert.ok([...fabric.texels].every(Number.isFinite));
+  fabric.update(0);         // the piece starts again: no jump
+  assert.ok(Math.abs(height(1) - 4) < 1e-5, `${height(1)}`);
+  assert.ok(fabric.keys.size < 10, 'only nearby moments are kept');
+  fabric.dispose();
+  assert.equal(mesh.material, material);
+  assert.equal(mesh.geometry.attributes.position, position);
+  assert.deepEqual(Object.keys(mesh.geometry.attributes).sort(), ['position', 'skinIndex', 'skinWeight']);
+  mesh.material.name = 'another dress';
+  assert.equal(createFabric(REAL, rig, [mesh], openFabric(clothFile())), null);
+});
+
+test('a performance waits for the dress and plays without it if it cannot load', async () => {
+  for (const load of [() => Promise.resolve(openFabric(clothFile())), () => Promise.reject(new Error('offline'))]) {
+    const { model } = skinnedModel();
+    const { piano } = pianoModel();
+    const warn = console.warn;
+    console.warn = () => {};
+    const played = [];
+    const sound = { ready: () => Promise.resolve('buffer'), play: (...args) => played.push(args), position: () => 0, stop() {} };
+    const preview = createLivePreview(REAL, () => new Map([['ava.glb', model], ['piano.glb', piano]]), () => {}, sound, load);
+    preview.start(performancePayload(), 'req', true);
+    assert.equal(played.length, 0);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    console.warn = warn;
+    assert.equal(played.length, 1);
+    preview.update(performance.now() + 100);
+    preview.stop();
+  }
 });
