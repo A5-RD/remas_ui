@@ -5,8 +5,8 @@
 //   an axis approximation, not a rig retargeter.
 // A piano performance also brings its key movement and sound, and lets the
 // dress and hair flow.
-import { createFabric } from './sigma-fabric.js?v=20261221fabric';
-import { createSoftParts } from './sigma-soft.js?v=20261221fabric';
+import { createFabric } from './sigma-fabric.js?v=20261221dress';
+import { createSoftParts } from './sigma-soft.js?v=20261221dress';
 
 const REPEAT_BLEND_SECONDS = 0.5;
 
