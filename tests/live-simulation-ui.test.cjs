@@ -82,7 +82,9 @@ function posedFixture() {
     resolvePresetObjectFilename: () => 'Piano.glb', sanitizeInitialSceneTransform: (value) => value,
     sceneFilenameStem: (name) => name.toLowerCase().replace(/\.(glb|blend)$/, ''),
     isAvatarSceneObject: (name) => /ava/i.test(name),
-    requestSigmaSceneState: async () => [{ filename: 'old_ava.glb' }, { filename: 'reference.glb' }, { filename: 'unrelated.glb' }],
+    auth: { currentUser: { email: 'user@example.com' } },
+    fetchApi: async (url) => { f.order.push(url); return response({ motion: { start: true } }); },
+    requestSigmaSceneState: async () => f.scene || [{ filename: 'old_ava.glb' }, { filename: 'reference.glb' }, { filename: 'unrelated.glb' }],
     loadObjectInSigma: async (url, filename, options) => { f.order.push(filename); f.loads.push({ url, filename, options }); },
     applyScenePresetObjectsToSigma: async () => assert.fail('a posed scene must not use the unposed loader'),
     postSimulationJson: async (url, body) => {
@@ -90,7 +92,7 @@ function posedFixture() {
       return response({ version: 1, plan: {}, motion: { version: 1 } });
     },
   });
-  const from = source.indexOf('  async function loadPosedSceneInSigma(');
+  const from = source.indexOf('  function findAvatarBlend(');
   vm.runInContext(source.slice(from, source.indexOf('  async function resolveStoragePathUrl(', from)), c);
   return f;
 }
@@ -108,6 +110,62 @@ test('a seated Blender pose plays motion evaluated by Blender instead of being b
   assert.deepEqual(messages.filter((m) => m.type === 'remove-model').map((m) => m.filename), ['old_ava.glb', 'reference.glb']);
   assert.equal(messages.at(-1).type, 'live-plan');
   assert.equal(messages.at(-1).payload.motion.version, 1);
+});
+
+test('a scene already showing Ava in her starting pose is animated without downloading it again', async () => {
+  const f = posedFixture();
+  f.scene = [{ filename: 'Piano.glb', presetPlaced: true }, { filename: 'Ava.glb', presetPlaced: true, posed: true }];
+  await f.c.runLiveRigPreview();
+  assert.deepEqual(f.order, ['/playback/live-motion']);
+  assert.equal(f.messages.at(-1).type, 'live-plan');
+  // A copy the user added by hand is neither placed nor posed.
+  const manual = posedFixture();
+  manual.scene = [{ filename: 'Piano.glb', presetPlaced: false }, { filename: 'Ava.glb', presetPlaced: true, posed: false }];
+  await manual.c.runLiveRigPreview();
+  assert.deepEqual(manual.order, ['/playback/live-motion', 'Piano.glb', 'Ava.glb']);
+});
+
+test('Simulate live waits for a scene that is still loading instead of loading it twice', async () => {
+  const f = posedFixture();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  f.scene = [];
+  f.c.loadObjectInSigma = async (_url, filename) => {
+    f.order.push(filename);
+    await gate;
+    f.scene = [...f.scene, { filename, presetPlaced: true, posed: filename === 'Ava.glb' }];
+  };
+  const first = f.c.loadPosedSceneInSigma(f.config.presets[0].initial_scene, 'Ava.glb', { startPose: { start: true } });
+  const running = f.c.runLiveRigPreview();
+  await new Promise((resolve) => setImmediate(resolve));
+  release();
+  await Promise.all([first, running]);
+  assert.deepEqual(f.order.filter((name) => name.endsWith('.glb')), ['Piano.glb', 'Ava.glb']);
+  assert.equal(f.messages.at(-1).type, 'live-plan');
+});
+
+test('the first scene load shows Ava only in her preset pose, never the raw rig', async () => {
+  const run = async (reply) => {
+    const f = posedFixture();
+    const from = source.indexOf('  async function applyScenePresetObjectsToSigma(');
+    f.c.isReferenceScene = () => false;
+    f.c.simulationSession = null;
+    f.c.referencePreviewLoading = false;
+    if (reply) f.c.fetchApi = async () => reply;
+    vm.runInContext(source.slice(from, source.indexOf('  function findAvatarBlend(', from)) + '\nthis.applyScene = applyScenePresetObjectsToSigma;', f.c);
+    f.scene = [];
+    await f.c.applyScene(f.config);
+    return f;
+  };
+  const ok = await run();
+  assert.equal(ok.order[0], '/api/blender/avatar-start-pose?avatar_filename=Ava.blend');
+  assert.deepEqual(ok.loads.map((load) => load.filename), ['Piano.glb', 'Ava.glb']);
+  assert.equal(ok.loads[1].options.startPose.start, true);
+  assert.equal(ok.loads[1].options.hidden, undefined);
+  assert.match(ok.statuses.at(-1).message, /Ava is in her starting pose/);
+  const failed = await run(response({ detail: 'no pose' }, 500));
+  assert.deepEqual(failed.loads.map((load) => load.filename), ['Piano.glb']);
+  assert.match(failed.statuses.at(-1).message, /without Ava.*no pose/);
 });
 
 test('a failed Blender motion leaves the current scene untouched and reports why', async () => {

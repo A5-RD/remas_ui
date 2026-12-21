@@ -23,10 +23,10 @@ export function createLivePreview(THREE, getModels, report) {
     }
   }
 
-  function findMotionRig(motion) {
+  function findMotionRig(motion, models = getModels()) {
     const rigs = [];
     let missing = null;
-    for (const [filename, object] of getModels()) {
+    for (const [filename, object] of models) {
       const meshes = [];
       object.traverse((node) => { if (node.isSkinnedMesh) meshes.push(node); });
       if (!meshes.length) continue;
@@ -71,10 +71,8 @@ export function createLivePreview(THREE, getModels, report) {
     }
   }
 
-  function startMotion(payload, requestId, rootMotionKeys) {
-    const { plan, motion } = payload;
-    validateMotion(motion, plan);
-    const rig = findMotionRig(motion);
+  const posed = new WeakSet();
+  function takeOverBones(rig) {
     // Bones are driven in world space; stop the scene graph overwriting them.
     // Overriding the method works in every three.js version: older ones ignore
     // matrixWorldAutoUpdate = false whenever a parent forces an update.
@@ -85,15 +83,32 @@ export function createLivePreview(THREE, getModels, report) {
     }
     // Culling bounds come from the bind pose, which may be far from this one.
     for (const mesh of rig.meshes) mesh.frustumCulled = false;
+  }
+
+  // Show a model in its preset starting pose, before any motion is requested.
+  function pose(filename, object, motion) {
+    const frame = motion?.frames?.[0];
+    validateMotion(motion, { frame_start: frame, frame_end: frame });
+    const rig = findMotionRig(motion, [[filename, object]]);
+    takeOverBones(rig);
+    applyMotion({ rig: object, targets: rig.targets, motion }, frame);
+    posed.add(object);
+  }
+
+  function startMotion(payload, requestId, rootMotionKeys) {
+    const { plan, motion } = payload;
+    validateMotion(motion, plan);
+    const rig = findMotionRig(motion);
+    takeOverBones(rig);
     active = {
       requestId, rig: rig.object, targets: rig.targets, motion, plan, rootMotionKeys,
       rigBasePosition: rig.object.position.clone(),
-      notes: `Rig: ${rig.filename}. ${motion.bones.length} bones evaluated by Blender.`,
       startedAt: performance.now(), ended: false,
     };
     applyMotion(active, plan.frame_start);
     rig.object.visible = true;
-    report(requestId, 'info', `Live simulation playing once. ${active.notes}`);
+    posed.add(rig.object);
+    report(requestId, 'info', 'Playing the motion from your Map.');
   }
 
   function stop() {
@@ -202,6 +217,7 @@ export function createLivePreview(THREE, getModels, report) {
     }
     // A Blender motion may have driven this rig before; hand its bones back.
     rig.object.traverse((node) => { if (node.isBone) delete node.updateMatrixWorld; });
+    posed.delete(rig.object);
     const rest = new Map();
     const tracks = [];
     const missing = [];
@@ -304,7 +320,9 @@ export function createLivePreview(THREE, getModels, report) {
     }
     if (frame >= plan.frame_end) {
       active.ended = true;
-      report(active.requestId, 'info', `${active.motion ? 'Live simulation' : 'Preview'} ended and is frozen. Stop restores the ${active.motion ? 'starting' : 'original'} pose. ${active.notes}`);
+      report(active.requestId, 'info', active.motion
+        ? 'Motion finished. Press Stop to return to the starting pose.'
+        : `Preview ended and is frozen. Stop restores the original pose. ${active.notes}`);
     }
   }
 
@@ -315,5 +333,5 @@ export function createLivePreview(THREE, getModels, report) {
     report(requestId, 'error', 'The preview rig was removed; its original pose was restored.');
   }
 
-  return { start, stop, update, modelRemoved };
+  return { start, stop, update, modelRemoved, pose, isPosed: (object) => posed.has(object) };
 }

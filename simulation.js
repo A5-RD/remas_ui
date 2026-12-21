@@ -825,7 +825,7 @@ function initializeSimulation() {
       }
       const config = await readApiResponse(await fetchApi('/api/blender/scene-config'), 'Scene configuration');
       const preset = Array.isArray(config.presets) && config.presets.find((entry) => entry.id === config.default);
-      if (!preset || !isReferenceScene(preset.initial_scene)) {
+      if (!preset || !(preset.initial_scene?.avatar_pose || isReferenceScene(preset.initial_scene))) {
         setSimulationStatus('The current object presets do not match the seated reference preview.', 'info');
         return;
       }
@@ -838,9 +838,6 @@ function initializeSimulation() {
         const message = String(error?.message || error || '');
         if (/seated reference asset is not available|timed out loading ava_piano_reference_frame1\.glb/i.test(message)) {
           await applyScenePresetObjectsToSigma(config, { referenceOnly: false, preserveExisting: true });
-          if (!simulationSession) {
-            setSimulationStatus('Loaded preset scene objects into Sigma. The seated avatar pose preview is unavailable or timed out on this server.', 'info');
-          }
         } else {
           throw error;
         }
@@ -1096,12 +1093,23 @@ function initializeSimulation() {
       }
     }
     if (referenceOnly) throw new Error('The seated reference asset is not available on this server');
-    const posePreviewUnavailable = Boolean(initialScene.avatar_pose);
-    if (posePreviewUnavailable) {
-      document.getElementById('sigma-iframe')?.contentWindow?.postMessage({
-        type: 'remove-model', filename: referencePreviewFilename,
-      }, window.location.origin);
-      console.warn('[simulation] static seated preview unavailable; loading non-pose scene objects instead');
+    if (initialScene.avatar_pose) {
+      const avatarFilename = resolvePresetAvatarFilename();
+      let poseError = avatarFilename ? null : new Error('no rigged Ava GLB was found in your objects');
+      // Fetched alongside the models, so it is ready before Ava has downloaded.
+      const startPose = avatarFilename
+        ? await fetchAvatarStartPose(avatarFilename).catch((error) => { poseError = error; return null; })
+        : null;
+      sigmaBtn.click();
+      if (!simulationSession) setSimulationStatus('Loading the scene. The models are large, so this can take a little while.', 'info');
+      // Never show the unposed rig: without a pose, load only the other objects.
+      await loadPosedSceneInSigma(initialScene, startPose && avatarFilename, { startPose, replaceFilenames: replaceFilenames || [] });
+      if (!simulationSession) {
+        setSimulationStatus(poseError
+          ? `Loaded the scene without Ava because her starting pose is unavailable: ${poseError.message || poseError}`
+          : 'Scene ready. Ava is in her starting pose.', poseError ? 'error' : 'success');
+      }
+      return;
     }
     const objectEntries = Object.entries(initialScene.objects || {})
       .map(([name, transform]) => ({ name, transform: sanitizeInitialSceneTransform(transform) }))
@@ -1109,7 +1117,7 @@ function initializeSimulation() {
 
     const avatarTransform = sanitizeInitialSceneTransform(initialScene.avatar);
     const avatarFilename = resolvePresetAvatarFilename();
-    if (avatarFilename && !posePreviewUnavailable) {
+    if (avatarFilename) {
       objectEntries.unshift({
         name: avatarFilename,
         transform: avatarTransform || { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
@@ -1131,7 +1139,6 @@ function initializeSimulation() {
     await ensureObjectCatalogLoadedForPreset();
 
     const loaded = [];
-    let avatarLoadedWithoutSeatedPose = false;
     for (const entry of dedupedEntries) {
       try {
         const resolved = await resolveRenderableObjectUrl(userEmail, entry.name);
@@ -1143,29 +1150,8 @@ function initializeSimulation() {
       }
     }
 
-    if (posePreviewUnavailable && avatarFilename) {
-      try {
-        const resolvedAvatar = await resolveRenderableObjectUrl(userEmail, avatarFilename);
-        if (resolvedAvatar?.url && resolvedAvatar.filename) {
-          await loadObjectInSigma(resolvedAvatar.url, resolvedAvatar.filename, {
-            transform: avatarTransform || { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
-            fitView: false,
-          });
-          loaded.push(resolvedAvatar.filename);
-          avatarLoadedWithoutSeatedPose = true;
-        }
-      } catch (error) {
-        console.warn('[simulation] skipped avatar fallback load', { name: avatarFilename, error: error?.message || error });
-      }
-    }
-
     if (loaded.length) {
-      const suffix = posePreviewUnavailable
-        ? (avatarLoadedWithoutSeatedPose
-          ? ' The seated avatar pose preview is unavailable, so Ava was loaded without the baked seated pose.'
-          : ' The seated avatar pose preview is unavailable, so only non-pose objects were loaded.')
-        : '';
-      setSimulationStatus(`Loaded ${loaded.length} preset scene object${loaded.length === 1 ? '' : 's'} into Sigma.${suffix}`, 'info');
+      setSimulationStatus(`Loaded ${loaded.length} preset scene object${loaded.length === 1 ? '' : 's'} into Sigma.`, 'info');
       return;
     }
 
@@ -1203,15 +1189,17 @@ function initializeSimulation() {
     if (loaded.length) {
       setSimulationStatus(`Loaded ${loaded.length} scene object${loaded.length === 1 ? '' : 's'} into Sigma (fallback).`, 'info');
     } else {
-      const prefix = posePreviewUnavailable
-        ? 'The seated avatar pose preview is unavailable on this server. '
-        : '';
-      setSimulationStatus(`${prefix}Could not load scene objects into Sigma. Check object uploads and conversion availability.`, 'error');
+      setSimulationStatus('Could not load scene objects into Sigma. Check object uploads and conversion availability.', 'error');
     }
   }
 
-  async function loadPosedSceneInSigma(initialScene, avatarFilename, replaceFilenames, session) {
-    const userEmail = normalizeUserKey(session.user.email);
+  function findAvatarBlend(avatarFilename) {
+    const blends = availableObjectFilenames.filter((name) => /\.blend$/i.test(name));
+    return blends.find((name) => sceneFilenameStem(name) === sceneFilenameStem(avatarFilename)) ||
+      blends.find((name) => findConvertedOutput(name, availableObjectFilenames) === avatarFilename) || null;
+  }
+
+  function collectPosedSceneModels(initialScene) {
     // The preset lists a model's .blend and .glb; both resolve to one GLB here.
     const models = new Map();
     for (const [name, value] of Object.entries(initialScene.objects || {})) {
@@ -1227,22 +1215,56 @@ function initializeSimulation() {
       }
       models.set(filename, model);
     }
+    return models;
+  }
+
+  async function fetchAvatarStartPose(avatarFilename) {
+    const blend = findAvatarBlend(avatarFilename);
+    if (!blend) throw new Error(`the Blender file for ${avatarFilename} is missing`);
+    const payload = await readApiResponse(
+      await fetchApi(`/api/blender/avatar-start-pose?avatar_filename=${encodeURIComponent(blend)}`), 'Starting pose');
+    if (!payload?.motion) throw new Error('the server returned no starting pose');
+    return payload.motion;
+  }
+
+  // One load at a time: Simulate live waits for a scene that is already loading
+  // rather than downloading the same large models again.
+  let posedSceneLoad = null;
+  function loadPosedSceneInSigma(initialScene, avatarFilename, options) {
+    const previous = posedSceneLoad;
+    const current = (async () => {
+      await previous?.catch(() => {});
+      await loadPosedScene(initialScene, avatarFilename, options);
+    })();
+    posedSceneLoad = current;
+    current.catch(() => {}).then(() => { if (posedSceneLoad === current) posedSceneLoad = null; });
+    return current;
+  }
+
+  async function loadPosedScene(initialScene, avatarFilename, { replaceFilenames = [], startPose = null, isCurrent = () => true } = {}) {
+    if (!isCurrent()) return;
+    const userEmail = normalizeUserKey(auth.currentUser?.email);
+    const models = collectPosedSceneModels(initialScene);
+    const loaded = new Map((await requestSigmaSceneState()).map((item) => [item.filename, item]));
     const load = async (filename, options) => {
+      if (!isCurrent()) return;
       const url = await getDownloadURL(ref(storage, `users/${userEmail}/objects/${filename}`));
-      if (!isCurrentSession(session)) return;
+      if (!isCurrent()) return;
       await loadObjectInSigma(url, filename, { ...options, fitView: false });
     };
-    const frame = document.getElementById('sigma-iframe').contentWindow;
     for (const [filename, options] of models) {
-      await load(filename, options);
-      if (!isCurrentSession(session)) return;
+      if (!loaded.get(filename)?.presetPlaced) await load(filename, options);
     }
-    await load(avatarFilename, {
-      transform: sanitizeInitialSceneTransform(initialScene.avatar) || { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
-      hidden: true, referenceCamera: true,
-    });
-    if (!isCurrentSession(session)) return;
+    if (avatarFilename && !(loaded.get(avatarFilename)?.presetPlaced && loaded.get(avatarFilename)?.posed)) {
+      const pose = await startPose;
+      await load(avatarFilename, {
+        transform: sanitizeInitialSceneTransform(initialScene.avatar) || { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        ...(pose ? { startPose: pose } : { hidden: true }), referenceCamera: true,
+      });
+    }
+    if (!isCurrent()) return;
     // Drop the static reference and older copies only once replacements are in.
+    const frame = document.getElementById('sigma-iframe').contentWindow;
     for (const filename of new Set([...replaceFilenames, referencePreviewFilename])) {
       if (filename !== avatarFilename && !models.has(filename)) {
         frame.postMessage({ type: 'remove-model', filename }, window.location.origin);
@@ -1339,9 +1361,7 @@ function initializeSimulation() {
         if (!isCurrentSession(session)) return;
         const avatarFilename = resolvePresetAvatarFilename();
         if (!avatarFilename) throw new Error('No rigged Ava GLB was found in your objects. Upload one and try again.');
-        const blends = availableObjectFilenames.filter((name) => /\.blend$/i.test(name));
-        const avatarBlend = blends.find((name) => sceneFilenameStem(name) === sceneFilenameStem(avatarFilename)) ||
-          blends.find((name) => findConvertedOutput(name, availableObjectFilenames) === avatarFilename);
+        const avatarBlend = findAvatarBlend(avatarFilename);
         if (!avatarBlend) throw new Error(`The Blender file for ${avatarFilename} was not found in your objects. Upload it and try again.`);
         // Evaluate the motion first: if that fails, the current scene is untouched.
         setSimulationStatus('Blender is preparing the motion from your Map. This can take a minute…', 'info');
@@ -1351,7 +1371,8 @@ function initializeSimulation() {
         payload = await readApiResponse(response, 'Live motion');
         if (!isCurrentSession(session)) return;
         if (!payload.motion) throw new Error('The server returned no Blender motion.');
-        await loadPosedSceneInSigma(posedScene, avatarFilename, replaceFilenames, session);
+        setSimulationStatus('Motion ready. Loading the scene…', 'info');
+        await loadPosedSceneInSigma(posedScene, avatarFilename, { replaceFilenames, isCurrent: () => isCurrentSession(session) });
       } else {
         await applyScenePresetObjectsToSigma(config, { replaceFilenames, preferRiggedAvatar: true });
         if (!isCurrentSession(session)) return;

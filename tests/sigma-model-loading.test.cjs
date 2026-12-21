@@ -42,7 +42,7 @@ test('automatic preview cannot replace a scene changed during loading', () => {
   const { c, messages } = harness();
   c.load('/preview', 'preview.glb', { onlyIfEmpty: true, replaceScene: true }, 2);
   c.loadedModels.set('user.glb', {});
-  c.done({ scene: {} });
+  c.done({ scene: { userData: {} } });
   assert.equal(c.loadedModels.has('user.glb'), true);
   assert.equal(messages.at(-1).type, 'sigma-model-error');
   assert.match(messages.at(-1).detail, /existing models were preserved/);
@@ -57,7 +57,7 @@ test('seated preview replaces only the specified unchanged models', () => {
   c.loadedModels.set('standing.glb', standing);
   c.loadedModels.set('chair.glb', chair);
   c.load('/preview', 'preview.glb', { replaceFilenames: ['standing.glb'], fitView: false }, 5);
-  c.done({ scene: {} });
+  c.done({ scene: { userData: {} } });
   assert.deepEqual(removed, [standing]);
   assert.equal(c.loadedModels.has('standing.glb'), false);
   assert.equal(c.loadedModels.get('chair.glb'), chair);
@@ -71,7 +71,7 @@ test('a replaced-in-flight model is not removed by a stale preview', () => {
   c.loadedModels.set('standing.glb', {});
   c.load('/preview', 'preview.glb', { replaceFilenames: ['standing.glb'], fitView: false }, 6);
   c.loadedModels.set('standing.glb', newer);
-  c.done({ scene: {} });
+  c.done({ scene: { userData: {} } });
   assert.equal(c.loadedModels.get('standing.glb'), newer);
 });
 
@@ -79,7 +79,7 @@ test('cancelled requests cannot add a late model', () => {
   const { c, messages } = harness();
   c.load('/preview', 'preview.glb', null, 3);
   c.activeModelLoads.get(3).cancelled = true;
-  c.done({ scene: {} });
+  c.done({ scene: { userData: {} } });
   assert.equal(c.loadedModels.size, 0);
   assert.equal(messages.length, 0);
 });
@@ -89,4 +89,21 @@ test('unsupported models report a terminal error', () => {
   c.load('/model', 'model.unsupported', null, 4);
   assert.equal(messages.at(-1).type, 'sigma-model-error');
   assert.match(messages.at(-1).detail, /not supported/);
+});
+
+test('a starting pose is applied before the model joins the scene, and a failure adds nothing', () => {
+  const { c, messages } = harness();
+  const order = [];
+  c.scene.add = () => order.push('add');
+  c.livePreview.pose = () => order.push('pose');
+  c.load('/ava', 'ava.glb', { startPose: {}, fitView: false }, 7);
+  c.done({ scene: { userData: {} } });
+  assert.deepEqual(order, ['pose', 'add']);
+  c.livePreview.pose = () => { throw new Error('missing bones'); };
+  c.loadedModels.clear();
+  c.load('/ava', 'ava.glb', { startPose: {}, fitView: false }, 8);
+  c.done({ scene: { userData: {} } });
+  assert.equal(c.loadedModels.size, 0);
+  assert.equal(messages.at(-1).type, 'sigma-model-error');
+  assert.match(messages.at(-1).detail, /missing bones/);
 });

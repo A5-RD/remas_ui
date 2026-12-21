@@ -94,7 +94,7 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-    import { createLivePreview } from './sigma-live.js?v=20261221bones';
+    import { createLivePreview } from './sigma-live.js?v=20261221startpose';
 
     if (location.hostname === '127.0.0.1') {
       THREE.DefaultLoadingManager.setURLModifier(url => {
@@ -236,6 +236,8 @@
         rotation: [object.rotation.x, object.rotation.y, object.rotation.z],
         scale: [object.scale.x, object.scale.y, object.scale.z],
         visible: object.visible !== false,
+        presetPlaced: Boolean(object.userData?.presetPlaced),
+        posed: livePreview.isPosed(object),
       };
     }
 
@@ -338,6 +340,22 @@
             detail: 'The scene changed while the preview was loading; existing models were preserved.' }, window.location.origin);
           return;
         }
+        const transform = normalizeTransform(options?.transform);
+        if (options?.partTransforms) applyPartTransforms(object, options.partTransforms);
+        if (transform) applyTransform(object, transform);
+        else centerAndScale(object);
+        object.userData.presetPlaced = Boolean(transform);
+        // Pose before the first frame is drawn, so the raw rig is never seen.
+        if (options?.startPose) {
+          try {
+            livePreview.pose(filename, object, options.startPose);
+          } catch (error) {
+            onError(error);
+            return;
+          }
+        }
+        // Without a known pose Ava stays hidden until a motion poses her.
+        if (options?.hidden) object.visible = false;
         if (options?.replaceScene) {
           for (const model of loadedModels.values()) {
             livePreview.modelRemoved(model);
@@ -363,12 +381,6 @@
             if (tag.dataset.filename === filename) tag.remove();
           }
         }
-        const transform = normalizeTransform(options?.transform);
-        if (options?.partTransforms) applyPartTransforms(object, options.partTransforms);
-        if (transform) applyTransform(object, transform);
-        else centerAndScale(object);
-        // Ava stays hidden until a motion poses her; never show the unposed rig.
-        if (options?.hidden) object.visible = false;
         scene.add(object);
         loadedModels.set(filename, object);
         addModelTag(filename, object);

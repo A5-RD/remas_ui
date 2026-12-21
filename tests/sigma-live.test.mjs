@@ -164,9 +164,22 @@ test('Blender motion lands exactly on its deformation through a render update, t
   preview.update(performance.now() + 60000);
   assert.deepEqual(point(1), [8, 2, 0]);
   assert.deepEqual(point(0), [5, 6, 0]);
-  assert.match(messages.at(-1)[2], /ended/);
+  assert.match(messages.at(-1)[2], /Motion finished/);
   preview.stop();
   assert.deepEqual(point(1), [6, 0, 0]);
+});
+
+test('a starting pose is shown without a motion and survives render updates', () => {
+  const { model, bones, skeleton } = skinnedModel();
+  const preview = createLivePreview(REAL, () => new Map([['ava.glb', model]]), () => {});
+  const { motion } = motionPayload();
+  assert.equal(preview.isPosed(model), false);
+  preview.pose('ava.glb', model, { ...motion, frames: [1], matrices: [motion.matrices[0]] });
+  model.updateMatrixWorld(true);
+  const point = new REAL.Vector3().applyMatrix4(skeleton.boneInverses[1]).applyMatrix4(bones[1].matrixWorld);
+  assert.ok(point.distanceTo(new REAL.Vector3(6, 0, 0)) < 1e-6);
+  assert.equal(preview.isPosed(model), true);
+  assert.throws(() => preview.pose('ava.glb', skinnedModel(['DEF-a.L']).model, { ...motion, frames: [1], matrices: [motion.matrices[0]] }), /missing DEF-b/);
 });
 
 test('Blender motion is refused on incomplete, ambiguous or malformed input', () => {
