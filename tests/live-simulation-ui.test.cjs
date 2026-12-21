@@ -12,7 +12,8 @@ assert.ok(start >= 0 && end > start);
 const responseStart = source.indexOf('  function displayMapTerminology(');
 const responseEnd = source.indexOf('  async function postSimulationJson(', responseStart);
 assert.ok(responseStart >= 0 && responseEnd > responseStart);
-const code = source.slice(responseStart, responseEnd) + source.slice(start, end) + '\nthis.runLiveRigPreview = runLiveRigPreview; this.readApiResponse = readApiResponse;';
+const guard = source.indexOf('  function requireSuppliedSceneConfig(');
+const code = source.slice(guard, source.indexOf('  function sanitizeInitialSceneTransform(', guard)) + source.slice(responseStart, responseEnd) + source.slice(start, end) + '\nthis.runLiveRigPreview = runLiveRigPreview; this.readApiResponse = readApiResponse;';
 const response = (data, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 
 function fixture() {
@@ -110,6 +111,43 @@ test('a seated Blender pose plays motion evaluated by Blender instead of being b
   assert.deepEqual(messages.filter((m) => m.type === 'remove-model').map((m) => m.filename), ['old_ava.glb', 'reference.glb']);
   assert.equal(messages.at(-1).type, 'live-plan');
   assert.equal(messages.at(-1).payload.motion.version, 1);
+});
+
+test('no objects load until the user supplies object_presets.json', async () => {
+  const f = posedFixture();
+  f.scene = [];
+  f.config.source = 'default';
+  await f.c.runLiveRigPreview();
+  assert.deepEqual([f.loads.length, f.order.length], [0, 0]);
+  assert.match(f.statuses.at(-1).message, /Choose your object_presets\.json/);
+  assert.equal(f.statuses.at(-1).tone, 'error');
+  const supplied = posedFixture();
+  supplied.scene = [];
+  supplied.config.source = 'uploaded';
+  supplied.c.sceneConfigInput.files = [{ name: 'object_presets.json' }];
+  await supplied.c.runLiveRigPreview();
+  assert.equal(supplied.requests[0].options.method, 'PUT');
+  assert.equal(supplied.messages.at(-1).type, 'live-plan');
+});
+
+test('an empty scene shows Ava in her starting pose while Blender prepares the motion', async () => {
+  const f = posedFixture();
+  f.scene = [];
+  let finishBake;
+  f.c.postSimulationJson = () => new Promise((resolve) => { finishBake = resolve; });
+  f.c.loadObjectInSigma = async (url, filename, options) => {
+    f.loads.push({ filename, options });
+    f.scene = [...f.scene, { filename, presetPlaced: true, posed: Boolean(options.startPose) }];
+  };
+  const running = f.c.runLiveRigPreview();
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.loads.map((load) => load.filename), ['Piano.glb', 'Ava.glb']);
+  assert.equal(f.loads[1].options.startPose.start, true);
+  assert.match(f.statuses.at(-1).message, /still preparing/);
+  finishBake(response({ version: 1, plan: {}, motion: { version: 1 } }));
+  await running;
+  assert.equal(f.loads.length, 2, 'nothing is downloaded twice');
+  assert.equal(f.messages.at(-1).type, 'live-plan');
 });
 
 test('live motion follows the scene duration: N/A repeats, a number plays once for that long', async () => {

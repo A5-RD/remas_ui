@@ -307,7 +307,6 @@ function initializeSimulation() {
     sigmaBtn.classList.add("selected");
     psiBtn.classList.remove("selected");
     showSigmaContainer();
-    initializeLocalSeatedPreview();
   });
 
   function showPsiContainer() {
@@ -654,7 +653,7 @@ function initializeSimulation() {
       fillCameraPresetOptions(payload?.default || simulationCameraPresetSelect.value || defaultCameraPresetId);
       sceneConfigStatus.textContent = payload.source === 'uploaded'
         ? 'Using uploaded camera and simulation settings. Object placement and avatar posture come from the server presets.'
-        : 'Using the default scene configuration.';
+        : 'Choose your object_presets.json. No objects are loaded without it.';
       return payload;
     } catch (error) {
       if (requestId !== sceneConfigRequest || auth.currentUser !== user) return;
@@ -807,45 +806,13 @@ function initializeSimulation() {
     });
   }
 
-  let localSeatedPreviewStarted = false;
   let referencePreviewLoading = false;
-  async function initializeLocalSeatedPreview() {
-    if (localSeatedPreviewStarted || referencePreviewLoading || simulationSession || !auth.currentUser) return;
-    localSeatedPreviewStarted = true;
-    const user = auth.currentUser;
-    try {
-      const state = await requestSigmaSceneState();
-      if (referencePreviewLoading) { localSeatedPreviewStarted = false; return; }
-      if (state.length || auth.currentUser !== user || simulationSession) {
-        if (state.length && !state.some((item) => item.filename === referencePreviewFilename)) {
-          localSeatedPreviewStarted = false;
-          setSimulationStatus('Sigma contains separately loaded objects, not the preset starting pose.', 'info');
-        }
-        return;
-      }
-      const config = await readApiResponse(await fetchApi('/api/blender/scene-config'), 'Scene configuration');
-      const preset = Array.isArray(config.presets) && config.presets.find((entry) => entry.id === config.default);
-      if (!preset || !(preset.initial_scene?.avatar_pose || isReferenceScene(preset.initial_scene))) {
-        setSimulationStatus('The current object presets do not match the seated reference preview.', 'info');
-        return;
-      }
-      const current = await requestSigmaSceneState();
-      if (referencePreviewLoading) { localSeatedPreviewStarted = false; return; }
-      if (current.length || auth.currentUser !== user || simulationSession) return;
-      try {
-        await applyScenePresetObjectsToSigma(config, { referenceOnly: true });
-      } catch (error) {
-        const message = String(error?.message || error || '');
-        if (/seated reference asset is not available|timed out loading ava_piano_reference_frame1\.glb/i.test(message)) {
-          await applyScenePresetObjectsToSigma(config, { referenceOnly: false, preserveExisting: true });
-        } else {
-          throw error;
-        }
-      }
-    } catch (error) {
-      localSeatedPreviewStarted = false;
-      console.warn('[simulation] seated preview unavailable', error);
-      setSimulationStatus(`Seated preview unavailable: ${error.message || error}`, 'error');
+
+  // Scene objects appear only once the user has supplied object_presets.json.
+  // Opening Sigma loads nothing, and the server's built-in scene is no substitute.
+  function requireSuppliedSceneConfig(config) {
+    if (config?.source === 'default') {
+      throw new Error('Choose your object_presets.json in the scene configuration field first. No objects are loaded without it.');
     }
   }
 
@@ -1043,8 +1010,6 @@ function initializeSimulation() {
   }
 
   async function applyScenePresetObjectsToSigma(config, {
-    referenceOnly = false,
-    preserveExisting = false,
     replaceFilenames = null,
     preferRiggedAvatar = false,
   } = {}) {
@@ -1079,20 +1044,18 @@ function initializeSimulation() {
         await loadObjectInSigma(referenceUrl, referencePreviewFilename, {
           transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
           fitView: false, referenceCamera: true, replaceScene: !replaceFilenames,
-          replaceFilenames, onlyIfEmpty: referenceOnly || preserveExisting,
+          replaceFilenames,
         });
         if (!simulationSession) setSimulationStatus('Loaded the static reference first-frame scene into Sigma; it is not an animated rig.', 'info');
         return;
       } catch (error) {
         const detail = String(error?.message || error || 'unknown error');
         console.warn('[simulation] seated reference preview load failed; falling back to preset objects', detail);
-        if (referenceOnly) throw error;
         if (!simulationSession) setSimulationStatus(`Seated preview load failed (${detail}). Falling back to preset scene objects…`, 'info');
       } finally {
         referencePreviewLoading = false;
       }
     }
-    if (referenceOnly) throw new Error('The seated reference asset is not available on this server');
     if (initialScene.avatar_pose) {
       const avatarFilename = resolvePresetAvatarFilename();
       let poseError = avatarFilename ? null : new Error('no rigged Ava GLB was found in your objects');
@@ -1313,6 +1276,7 @@ function initializeSimulation() {
       });
       const config = await readApiResponse(configResponse, 'Scene configuration');
       if (!isCurrentSession(session)) return;
+      requireSuppliedSceneConfig(config);
       if (configFile) sceneConfigInput.value = '';
       const presets = Array.isArray(config.presets) ? config.presets :
         Object.entries(config.presets || {}).map(([id, value]) => ({ id, ...(value || {}) }));
@@ -1367,10 +1331,24 @@ function initializeSimulation() {
         if (!avatarBlend) throw new Error(`The Blender file for ${avatarFilename} was not found in your objects. Upload it and try again.`);
         // Evaluate the motion first: if that fails, the current scene is untouched.
         setSimulationStatus('Blender is preparing the motion from your Map. This can take a minute…', 'info');
+        let baking = true;
+        if (!sceneState.length) {
+          // Nothing to protect in an empty scene, so show Ava in her starting
+          // pose meanwhile. If this fails, the load after the motion reports it.
+          const isCurrent = () => isCurrentSession(session);
+          const startPose = fetchAvatarStartPose(avatarFilename);
+          startPose.catch(() => {});
+          loadPosedSceneInSigma(posedScene, avatarFilename, { startPose, isCurrent })
+            .then(() => {
+              if (baking && isCurrent()) setSimulationStatus('Scene ready. Blender is still preparing the motion from your Map…', 'info');
+            })
+            .catch((error) => console.warn('[simulation] early scene load failed', error));
+        }
         const response = await postSimulationJson('/playback/live-motion', {
           ...planRequest, avatar_filename: avatarBlend,
         }, session, session.liveId);
         payload = await readApiResponse(response, 'Live motion');
+        baking = false;
         if (!isCurrentSession(session)) return;
         if (!payload.motion) throw new Error('The server returned no Blender motion.');
         payload.repeat = configuredDuration === 'N/A';
@@ -1454,6 +1432,7 @@ function initializeSimulation() {
       }
       const config = await readApiResponse(configResponse, 'Scene configuration');
       check();
+      requireSuppliedSceneConfig(config);
       if (configFile) {
         sceneConfigInput.value = '';
         sceneConfigStatus.textContent = 'Scene configuration saved. Object placement and avatar posture come from the server presets; ZIP uploads and renders are separate.';
