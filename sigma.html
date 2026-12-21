@@ -94,7 +94,7 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-    import { createLivePreview } from './sigma-live.js?v=20261221motion';
+    import { createLivePreview } from './sigma-live.js?v=20261221clock';
 
     if (location.hostname === '127.0.0.1') {
       THREE.DefaultLoadingManager.setURLModifier(url => {
@@ -171,8 +171,8 @@
     const loadedModels = new Map();
     const activeModelLoads = new Map();
     let liveRequestId = null;
-    function reportLive(requestId, level, message) {
-      window.parent.postMessage({ type: 'sigma-live-status', requestId, level, message }, window.location.origin);
+    function reportLive(requestId, level, message, playing) {
+      window.parent.postMessage({ type: 'sigma-live-status', requestId, level, message, playing }, window.location.origin);
     }
     const livePreview = createLivePreview(THREE, () => loadedModels, reportLive);
     animate();

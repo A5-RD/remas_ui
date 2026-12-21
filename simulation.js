@@ -2237,6 +2237,8 @@ function initializeSimulation() {
       } else {
         stopSimulationProgress(session);
         setSimulationStatus(String(event.data.message || 'Live preview running.'), 'info');
+        if (event.data.playing === true) startPlaybackClock();
+        else if (event.data.playing === false) pausePlaybackClock();
       }
       return;
     }

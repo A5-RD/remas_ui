@@ -121,7 +121,7 @@ export function createLivePreview(THREE, getModels, report) {
     posed.add(rig.object);
     report(requestId, 'info', active.repeat
       ? 'Playing the motion from your Map on repeat. Press Stop to end it.'
-      : 'Playing the motion from your Map.');
+      : 'Playing the motion from your Map.', true);
   }
 
   function stop() {
@@ -286,7 +286,7 @@ export function createLivePreview(THREE, getModels, report) {
       startedAt: performance.now(),
       ended: false,
     };
-    report(requestId, 'info', `Experimental preview playing once. ${notes}`);
+    report(requestId, 'info', `Experimental preview playing once. ${notes}`, true);
   }
 
   function sample(keys, frame) {
@@ -341,7 +341,7 @@ export function createLivePreview(THREE, getModels, report) {
       active.ended = true;
       report(active.requestId, 'info', active.motion
         ? 'Motion finished. Press Stop to return to the starting pose.'
-        : `Preview ended and is frozen. Stop restores the original pose. ${active.notes}`);
+        : `Preview ended and is frozen. Stop restores the original pose. ${active.notes}`, false);
     }
   }
 

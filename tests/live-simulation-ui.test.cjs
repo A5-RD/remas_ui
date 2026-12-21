@@ -315,3 +315,17 @@ test('ZIP mismatch reports a starting Map without changing the configured key', 
   await c.runLiveRigPreview();
   assert.match(statuses.at(-1).message, /Starting Map other10001\.json is not in the ZIP/);
 });
+
+test('the clip clock runs while a live motion plays and pauses when it ends', () => {
+  const from = source.indexOf("    if (event.data?.type === 'sigma-live-status') {");
+  const body = source.slice(from, source.indexOf("    if (event.data?.type === 'sigma-ready') return;", from));
+  const calls = [];
+  const handle = new Function('event', 'simulationSession', 'isCurrentSession', 'stopSimulation', 'stopSimulationProgress',
+    'setSimulationStatus', 'startPlaybackClock', 'pausePlaybackClock', body);
+  const send = (playing, requestId = 'live-1') => handle(
+    { data: { type: 'sigma-live-status', requestId, level: 'info', message: 'm', playing } },
+    { live: true, liveId: 'live-1' }, () => true, () => {}, () => {}, () => {},
+    () => calls.push('start'), () => calls.push('pause'));
+  send(true); send(undefined); send(false); send(true, 'old-session');
+  assert.deepEqual(calls, ['start', 'pause']);
+});

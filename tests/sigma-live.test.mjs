@@ -182,6 +182,7 @@ test('a repeating motion keeps moving until Stop and returns smoothly to its sta
     preview.start(payload, 'req', true);
   } finally { performance.now = now; }
   assert.match(messages.at(-1)[2], /on repeat/);
+  assert.equal(messages.at(-1)[3], true, 'the clock runs while playing');
   // One second of motion (x 6 to 8), then half a second easing back.
   for (const [ms, expected] of [[0, 6], [500, 7], [1000, 8], [1250, 7], [1500, 6], [2000, 7], [180500, 7]]) {
     preview.update(ms);
@@ -193,6 +194,7 @@ test('a repeating motion keeps moving until Stop and returns smoothly to its sta
   preview.start({ ...motionPayload(), repeat: true }, 'walk', true);
   preview.update(performance.now() + 60000);
   assert.match(messages.at(-1)[2], /Motion finished/, 'a walk plays once instead of snapping back');
+  assert.equal(messages.at(-1)[3], false, 'the clock stops when the motion ends');
 });
 
 test('a starting pose is shown without a motion and survives render updates', () => {
