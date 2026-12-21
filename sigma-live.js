@@ -1,12 +1,104 @@
-// Experimental conversion of Blender pose-local tracks to a loaded glTF rig.
-// This is an axis approximation, not a rig retargeter.
+// Plays live plans on a loaded glTF rig, in one of two ways:
+// - payload.motion: deform-bone transforms Blender already evaluated, including
+//   Rigify constraints and IK. These are applied exactly, with no retargeting.
+// - otherwise: an experimental conversion of Blender pose-local tracks. This is
+//   an axis approximation, not a rig retargeter.
 export function createLivePreview(THREE, getModels, report) {
   let active = null;
   const axis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
   const axisInverse = axis.clone().invert();
 
+  const sourceName = (node) => node.userData?.name || node.name;
+
+  function validateMotion(motion, plan) {
+    const width = Array.isArray(motion?.bones) ? motion.bones.length * 12 : 0;
+    if (motion?.version !== 1 || motion.space !== 'armature_deform_y_up' || !width ||
+        motion.bones.some((name) => typeof name !== 'string' || !name) || new Set(motion.bones).size !== motion.bones.length ||
+        !Array.isArray(motion.frames) || !motion.frames.length || !Array.isArray(motion.matrices) ||
+        motion.matrices.length !== motion.frames.length ||
+        motion.frames.some((frame, i) => !Number.isInteger(frame) || (i > 0 && frame <= motion.frames[i - 1])) ||
+        motion.frames[0] !== plan.frame_start || motion.frames.at(-1) !== plan.frame_end ||
+        motion.matrices.some((row) => !Array.isArray(row) || row.length !== width || !row.every(Number.isFinite))) {
+      throw new Error('Invalid or unsupported Blender motion.');
+    }
+  }
+
+  function findMotionRig(motion) {
+    const rigs = [];
+    let missing = null;
+    for (const [filename, object] of getModels()) {
+      const meshes = [];
+      object.traverse((node) => { if (node.isSkinnedMesh) meshes.push(node); });
+      if (!meshes.length) continue;
+      const targets = new Map();
+      const absent = new Set();
+      for (const { skeleton } of meshes) {
+        const joints = new Map(skeleton.bones.map((bone, i) => [sourceName(bone), i]));
+        motion.bones.forEach((name, index) => {
+          const joint = joints.get(name);
+          if (joint === undefined) { absent.add(name); return; }
+          const bone = skeleton.bones[joint];
+          if (!targets.has(bone)) targets.set(bone, { bone, index, bind: skeleton.boneInverses[joint].clone().invert() });
+        });
+      }
+      if (absent.size) missing ??= `${filename} is missing ${[...absent].slice(0, 5).join(', ')}`;
+      else rigs.push({ filename, object, meshes, targets: [...targets.values()] });
+    }
+    if (!rigs.length) throw new Error(`No model in Sigma matches the Blender rig. ${missing || 'Load the rigged Ava GLB first.'}`);
+    if (rigs.length > 1) throw new Error(`Multiple models match the Blender rig: ${rigs.map((rig) => rig.filename).join(', ')}. Remove the extra one.`);
+    return rigs[0];
+  }
+
+  function applyMotion(state, frame) {
+    const deform = new THREE.Matrix4();
+    const { frames, matrices } = state.motion;
+    let low = 0;
+    let high = frames.length - 1;
+    while (high - low > 1) {
+      const mid = (low + high) >> 1;
+      if (frames[mid] <= frame) low = mid;
+      else high = mid;
+    }
+    const t = high === low ? 0 : Math.min(1, Math.max(0, (frame - frames[low]) / (frames[high] - frames[low])));
+    const a = matrices[low], b = matrices[high];
+    state.rig.updateWorldMatrix(true, false);
+    for (const { bone, index, bind } of state.targets) {
+      const m = Array.from({ length: 12 }, (_, i) => a[index * 12 + i] + (b[index * 12 + i] - a[index * 12 + i]) * t);
+      deform.set(...m, 0, 0, 0, 1);
+      // Skinning uses bone.matrixWorld * inverse bind, so this lands exactly on
+      // Blender's deformation whatever the exported bone hierarchy looks like.
+      bone.matrixWorld.copy(state.rig.matrixWorld).multiply(deform).multiply(bind);
+    }
+  }
+
+  function startMotion(payload, requestId, rootMotionKeys) {
+    const { plan, motion } = payload;
+    validateMotion(motion, plan);
+    const rig = findMotionRig(motion);
+    // Bones are driven in world space; stop the scene graph overwriting them.
+    for (const { bone } of rig.targets) bone.matrixWorldAutoUpdate = false;
+    // Culling bounds come from the bind pose, which may be far from this one.
+    for (const mesh of rig.meshes) mesh.frustumCulled = false;
+    active = {
+      requestId, rig: rig.object, targets: rig.targets, motion, plan, rootMotionKeys,
+      rigBasePosition: rig.object.position.clone(),
+      notes: `Rig: ${rig.filename}. ${motion.bones.length} bones evaluated by Blender.`,
+      startedAt: performance.now(), ended: false,
+    };
+    applyMotion(active, plan.frame_start);
+    rig.object.visible = true;
+    report(requestId, 'info', `Live simulation playing once. ${active.notes}`);
+  }
+
   function stop() {
     if (!active) return;
+    if (active.motion) {
+      // Return to the scene's starting posture, not the GLB's unposed rig.
+      active.rig.position.copy(active.rigBasePosition);
+      applyMotion(active, active.plan.frame_start);
+      active = null;
+      return;
+    }
     for (const [bone, rest] of active.rest) {
       bone.position.copy(rest.position);
       bone.quaternion.copy(rest.quaternion);
@@ -17,6 +109,28 @@ export function createLivePreview(THREE, getModels, report) {
     active = null;
   }
 
+  function parseRootMotion(plan) {
+    let rootMotionKeys = null;
+    const rootMotion = plan.root_motion;
+    if (rootMotion != null) {
+      if (!rootMotion || typeof rootMotion !== 'object' || rootMotion.space !== 'world_offset_meters' || !Array.isArray(rootMotion.keyframes) || !rootMotion.keyframes.length) {
+        throw new Error('Invalid root motion payload for live preview.');
+      }
+      const keys = rootMotion.keyframes.map((key) => {
+        if (!key || !Number.isInteger(key.frame) || key.frame < plan.frame_start || key.frame > plan.frame_end ||
+            !Array.isArray(key.value) || key.value.length !== 3 || !key.value.every(Number.isFinite)) {
+          throw new Error('Invalid root motion keyframe.');
+        }
+        return { frame: key.frame, value: key.value.slice() };
+      }).sort((a, b) => a.frame - b.frame);
+      if (keys.some((key, index) => index > 0 && key.frame === keys[index - 1].frame)) {
+        throw new Error('Root motion contains duplicate keyframes.');
+      }
+      rootMotionKeys = keys;
+    }
+    return rootMotionKeys;
+  }
+
   function start(payload, requestId, confirmed) {
     stop();
     if (confirmed !== true) throw new Error('Experimental axis mapping was not confirmed.');
@@ -25,6 +139,10 @@ export function createLivePreview(THREE, getModels, report) {
         !Number.isInteger(plan.frame_end) || plan.frame_start < 1 || plan.frame_end < plan.frame_start ||
         !Number.isInteger(plan.fps) || plan.fps < 12 || plan.fps > 60 || !Array.isArray(plan.bone_motions)) {
       throw new Error('Invalid or unsupported live plan.');
+    }
+    if (payload.motion) {
+      startMotion(payload, requestId, parseRootMotion(plan));
+      return;
     }
     const rigs = [];
     for (const [filename, object] of getModels()) {
@@ -76,6 +194,8 @@ export function createLivePreview(THREE, getModels, report) {
     if (tied && rigs.length > 1) {
       throw new Error('Multiple rigged models match the live plan. Remove ambiguous rigs and try again.');
     }
+    // A Blender motion may have driven this rig before; hand its bones back.
+    rig.object.traverse((node) => { if (node.isBone) node.matrixWorldAutoUpdate = true; });
     const rest = new Map();
     const tracks = [];
     const missing = [];
@@ -116,24 +236,7 @@ export function createLivePreview(THREE, getModels, report) {
       tracks.push({ bone, property: motion.property, keys });
     }
     if (!tracks.length) throw new Error(`No bone tracks matched ${rig.filename}.${missing.length ? ` Missing: ${missing.join('; ')}` : ''}`);
-    let rootMotionKeys = null;
-    const rootMotion = plan.root_motion;
-    if (rootMotion != null) {
-      if (!rootMotion || typeof rootMotion !== 'object' || rootMotion.space !== 'world_offset_meters' || !Array.isArray(rootMotion.keyframes) || !rootMotion.keyframes.length) {
-        throw new Error('Invalid root motion payload for live preview.');
-      }
-      const keys = rootMotion.keyframes.map((key) => {
-        if (!key || !Number.isInteger(key.frame) || key.frame < plan.frame_start || key.frame > plan.frame_end ||
-            !Array.isArray(key.value) || key.value.length !== 3 || !key.value.every(Number.isFinite)) {
-          throw new Error('Invalid root motion keyframe.');
-        }
-        return { frame: key.frame, value: key.value.slice() };
-      }).sort((a, b) => a.frame - b.frame);
-      if (keys.some((key, index) => index > 0 && key.frame === keys[index - 1].frame)) {
-        throw new Error('Root motion contains duplicate keyframes.');
-      }
-      rootMotionKeys = keys;
-    }
+    const rootMotionKeys = parseRootMotion(plan);
 
     const notes = `Rig: ${rig.filename}. ${tracks.length} track(s). Approximate axes/rest pose.${rootMotionKeys ? ' Root motion enabled.' : ' Root motion not present.'}${missing.length ? ` Missing bones: ${missing.join('; ')}.` : ''}`;
     active = {
@@ -181,7 +284,8 @@ export function createLivePreview(THREE, getModels, report) {
       );
     }
 
-    for (const track of tracks) {
+    if (active.motion) applyMotion(active, frame);
+    else for (const track of tracks) {
       const value = sample(track.keys, frame);
       const original = rest.get(track.bone);
       if (track.property === 'location') {
@@ -194,7 +298,7 @@ export function createLivePreview(THREE, getModels, report) {
     }
     if (frame >= plan.frame_end) {
       active.ended = true;
-      report(active.requestId, 'info', `Preview ended and is frozen. Stop restores the original pose. ${active.notes}`);
+      report(active.requestId, 'info', `${active.motion ? 'Live simulation' : 'Preview'} ended and is frozen. Stop restores the ${active.motion ? 'starting' : 'original'} pose. ${active.notes}`);
     }
   }
 

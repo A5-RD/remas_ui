@@ -49,34 +49,3 @@ test('baked preview matches the preset posture and rejects posture edits', async
   pose.bones['hand_ik.L'].location[0] += 0.125;
   assert.equal(await context.matchesReferencePose(pose), false);
 });
-
-test('required reference loading never falls back to an unposed avatar', async () => {
-  const start = source.indexOf('  async function applyScenePresetObjectsToSigma(');
-  const end = source.indexOf('  async function resolveStoragePathUrl(', start);
-  assert.ok(start >= 0 && end > start);
-  let loadOptions, removeMessages = 0;
-  const c = vm.createContext({
-    auth: { currentUser: { email: 'user@example.com' } },
-    normalizeUserKey: (value) => value,
-    ensureObjectCatalogLoadedForPreset: async () => {},
-    isReferenceScene: () => true, matchesReferencePose: async () => true,
-    availableObjectFilenames: ['ava_piano_reference_frame1.glb'],
-    referencePreviewFilename: 'ava_piano_reference_frame1.glb', referencePreviewLoading: false,
-    ref: (_storage, value) => value, storage: {}, getDownloadURL: async () => 'reference-url',
-    sigmaBtn: { click() {} }, simulationSession: {},
-    loadObjectInSigma: async (_url, _filename, options) => { loadOptions = options; },
-    document: { getElementById: () => ({ contentWindow: { postMessage() { removeMessages++; } } }) },
-    console: { warn() {} },
-  });
-  vm.runInContext(source.slice(start, end) + '\nthis.apply = applyScenePresetObjectsToSigma;', c);
-  const config = { default: 'frame', presets: [{ id: 'frame', initial_scene: { avatar_pose: {} } }] };
-  await c.apply(config, { requireReference: true, replaceFilenames: ['ava.glb'] });
-  assert.equal(loadOptions.replaceScene, false);
-  assert.deepEqual(Array.from(loadOptions.replaceFilenames), ['ava.glb']);
-  assert.equal(loadOptions.onlyIfEmpty, false);
-  c.loadObjectInSigma = async () => { throw new Error('failed download'); };
-  await assert.rejects(c.apply(config, { requireReference: true, replaceFilenames: ['ava.glb'] }), /failed download/);
-  c.availableObjectFilenames.length = 0;
-  await assert.rejects(c.apply(config, { requireReference: true }), /reference asset is not available/);
-  assert.equal(removeMessages, 0);
-});

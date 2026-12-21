@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 // Import as a module without requiring a package-wide module configuration.
 const source = await readFile(new URL('../sigma-live.js', import.meta.url), 'utf8');
+const REAL = await import('../vendor/three/build/three.module.js').catch(() => import('../vendor/three/three.module.js'));
 const { createLivePreview } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 class Vector3 {
@@ -36,7 +37,7 @@ class Quaternion {
 class Euler { constructor(x, y, z) { Object.assign(this, { x, y, z }); } }
 const THREE = { Vector3, Quaternion, Euler };
 const bone = (name) => ({ name, isBone: true, position: new Vector3(1, 2, 3), quaternion: new Quaternion() });
-const rig = (...bones) => ({ traverse: (visit) => bones.forEach(visit) });
+const rig = (...bones) => ({ position: new Vector3(), traverse: (visit) => bones.forEach(visit) });
 const track = (property, aliases, a, b) => ({ property, aliases, keyframes: [{ frame: 1, value: a }, { frame: 13, value: b }] });
 const payload = (tracks) => ({ version: 1, plan: { frame_start: 1, frame_end: 13, fps: 12, bone_motions: tracks } });
 
@@ -115,4 +116,70 @@ test('ambiguous and missing bone names are surfaced', () => {
   assert.throws(() => duplicate.preview.start(payload([track('location', ['same'], [0,0,0], [0,0,0])]), 'x', true), /Ambiguous/);
   const missing = fixture();
   assert.throws(() => missing.preview.start(payload([track('location', ['HAND.L'], [0,0,0], [0,0,0])]), 'x', true), /Missing: HAND.L/);
+});
+
+// Real three.js from here on: these check the matrices the renderer will use.
+function skinnedModel(names = ['DEF-a.L', 'DEF-b.L']) {
+  const model = new REAL.Group();
+  model.position.set(5, 0, 0);
+  const bones = names.map((name) => {
+    const node = new REAL.Bone();
+    node.name = name.replace('.', '');
+    node.userData.name = name;
+    return node;
+  });
+  bones[0].position.set(0, 1, 0);
+  bones.slice(1).forEach((node, i) => { node.position.set(0, 1, 0); node.rotation.z = 0.4; bones[i].add(node); });
+  const mesh = new REAL.SkinnedMesh(new REAL.BufferGeometry(), new REAL.MeshBasicMaterial());
+  const local = new REAL.Group();
+  local.add(bones[0]);
+  local.updateMatrixWorld(true);
+  const skeleton = new REAL.Skeleton(bones);
+  model.add(bones[0], mesh);
+  mesh.bind(skeleton, new REAL.Matrix4());
+  model.updateMatrixWorld(true);
+  return { model, mesh, bones, skeleton };
+}
+const row = (x, y = 0) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, 0];
+const motionPayload = () => ({ version: 1,
+  plan: { frame_start: 1, frame_end: 13, fps: 12, bone_motions: [],
+    root_motion: { space: 'world_offset_meters', keyframes: [{ frame: 1, value: [0, 0, 0] }, { frame: 13, value: [0, 0, 2] }] } },
+  motion: { version: 1, space: 'armature_deform_y_up', bones: ['DEF-b.L', 'DEF-a.L'], frames: [1, 13],
+    matrices: [[...row(1), ...row(0)], [...row(3), ...row(0, 4)]] } });
+
+test('Blender motion lands exactly on its deformation through a render update, then holds the starting pose', () => {
+  const { model, mesh, bones, skeleton } = skinnedModel();
+  model.visible = false;
+  const messages = [];
+  const preview = createLivePreview(REAL, () => new Map([['ava.glb', model]]), (...args) => messages.push(args));
+  const point = (index) => {
+    model.updateMatrixWorld(true); // what renderer.render does; it must not undo the motion
+    return new REAL.Vector3().applyMatrix4(skeleton.boneInverses[index]).applyMatrix4(bones[index].matrixWorld).toArray()
+      .map((value) => Math.round(value * 1e4) / 1e4);
+  };
+  preview.start(motionPayload(), 'req', true);
+  assert.equal(model.visible, true);
+  assert.equal(mesh.frustumCulled, false);
+  assert.deepEqual(point(1), [6, 0, 0]);
+  preview.update(performance.now() + 60000);
+  assert.deepEqual(point(1), [8, 2, 0]);
+  assert.deepEqual(point(0), [5, 6, 0]);
+  assert.match(messages.at(-1)[2], /ended/);
+  preview.stop();
+  assert.deepEqual(point(1), [6, 0, 0]);
+});
+
+test('Blender motion is refused on incomplete, ambiguous or malformed input', () => {
+  const one = skinnedModel().model;
+  const start = (models, change = () => {}) => {
+    const payload = motionPayload();
+    change(payload);
+    return () => createLivePreview(REAL, () => new Map(models), () => {}).start(payload, 'req', true);
+  };
+  assert.throws(start([]), /No model in Sigma matches/);
+  assert.throws(start([['ava.glb', skinnedModel(['DEF-a.L']).model]]), /missing DEF-b\.L/);
+  assert.throws(start([['a.glb', one], ['b.glb', skinnedModel().model]]), /Multiple models/);
+  assert.throws(start([['a.glb', one]], (p) => p.motion.matrices[0].pop()), /Invalid/);
+  assert.throws(start([['a.glb', one]], (p) => { p.motion.frames = [1, 12]; }), /Invalid/);
+  assert.throws(start([['a.glb', one]], (p) => { p.motion.space = 'other'; }), /Invalid/);
 });

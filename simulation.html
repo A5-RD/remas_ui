@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="styles.css?v=20261218no-overlay" />
   <script src="page-resources.js"></script>
   <!-- Simulation logic -->
-  <script type="module" src="simulation.js?v=20261220seated-pose-guard"></script>
+  <script type="module" src="simulation.js?v=20261220blender-motion"></script>
 
 </head>
 <body>
@@ -119,7 +119,7 @@
       </div>
 
       <div id="sigma-container" class="simulation-container">
-        <iframe id="sigma-iframe" src="sigma.html?v=20261215seated-scene-fix" frameborder="0" scrolling="no" width="100%" height="100%"></iframe>
+        <iframe id="sigma-iframe" src="sigma.html?v=20261220motion" frameborder="0" scrolling="no" width="100%" height="100%"></iframe>
       </div>
     </div>
   </div>
@@ -161,7 +161,7 @@
           <small id="simulation-scene-upload-status" role="status" aria-live="polite">Leave empty to reuse your saved configuration or the default.</small>
         </div>
         <div class="simulation-field">Uploading a Maps ZIP replaces all Maps in the active Map storage (Firebase when deployed, local files in local mode); it does not merge them. When a ZIP is uploaded, the scene JSON chooses the starting Map; otherwise the first filename in sorted ZIP order is used. Without a ZIP, live planning uses the selected Map. JSON and ZIP uploads are saved separately, even if a later step fails. Scene placement and pose depend on the available Sigma assets.</div>
-        <div class="simulation-field">The browser live preview cannot currently reproduce Blender's seated starting pose or rig constraints. For a scene with a Blender starting pose, it shows the matching static reference when available rather than playing an incorrect animation. An accurate moving, orbitable preview requires Blender-baked animation.</div>
+        <div class="simulation-field">For a scene with a Blender starting pose, Blender first works out the motion on Ava's rig, then Sigma plays it in 3D so you can orbit around it. Preparing it can take a minute. Cloth and hair do not move separately.</div>
         <div style="display:none">
         <label class="simulation-field">
           <span>Simulation avatar</span>

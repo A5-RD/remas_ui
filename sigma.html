@@ -94,7 +94,7 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-    import { createLivePreview } from './sigma-live.js?v=20261109b';
+    import { createLivePreview } from './sigma-live.js?v=20261220motion';
 
     if (location.hostname === '127.0.0.1') {
       THREE.DefaultLoadingManager.setURLModifier(url => {
@@ -275,6 +275,27 @@
       object.scale.set(transform.scale[0], transform.scale[2], transform.scale[1]);
     }
 
+    function applyPartTransforms(root, parts) {
+      // Presets place parts relative to the model, but the GLB may nest them
+      // under extra nodes, so convert into each part's actual parent space.
+      root.updateMatrixWorld(true);
+      const toRoot = root.matrixWorld.clone().invert();
+      for (const [name, value] of Object.entries(parts)) {
+        const transform = normalizeTransform(value);
+        let part = null;
+        root.traverse((node) => { if (!part && (node.userData?.name || node.name) === name) part = node; });
+        if (!transform || !part) {
+          console.warn('[sigma] preset part not found or invalid', name);
+          continue;
+        }
+        const target = new THREE.Object3D();
+        applyTransform(target, transform);
+        target.updateMatrix();
+        const parent = toRoot.clone().multiply(part.parent.matrixWorld);
+        parent.invert().multiply(target.matrix).decompose(part.position, part.quaternion, part.scale);
+      }
+    }
+
     function applyReferenceCamera() {
       camera.position.set(0, 2, 6.4466);
       const axis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
@@ -343,8 +364,11 @@
           }
         }
         const transform = normalizeTransform(options?.transform);
+        if (options?.partTransforms) applyPartTransforms(object, options.partTransforms);
         if (transform) applyTransform(object, transform);
         else centerAndScale(object);
+        // Ava stays hidden until a motion poses her; never show the unposed rig.
+        if (options?.hidden) object.visible = false;
         scene.add(object);
         loadedModels.set(filename, object);
         addModelTag(filename, object);

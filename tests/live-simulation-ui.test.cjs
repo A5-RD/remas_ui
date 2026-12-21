@@ -64,52 +64,75 @@ test('live start hides the dialog immediately and reports progress without a vid
   assert.equal(c.simulationRunModal.style.display, 'none');
 });
 
-test('a seated Blender pose keeps the matching static reference and does not request a live plan or upload a ZIP', async () => {
-  const { c, config, requests, statuses, messages } = fixture();
-  config.presets[0].initial_scene.avatar_pose = { bones: {} };
-  c.memoryZipInput.files = [{ name: 'maps.zip' }];
-  let loads = 0;
-  c.applyScenePresetObjectsToSigma = async () => { loads++; };
+function posedFixture() {
+  const f = fixture();
+  const { c, config } = f;
+  f.loads = [];
+  f.order = [];
+  config.presets[0].initial_scene = {
+    avatar_pose: { bones: {} }, avatar: 'avatar-transform',
+    objects: { 'Piano.blend': 'piano-transform', 'Piano.glb': 'piano-transform' },
+    environment: { 'Piano.blend::Bench': 'bench-transform', light: 'ignored' },
+  };
+  Object.assign(c, {
+    console: { warn() {} }, storage: {}, ref: (_storage, name) => name, getDownloadURL: async (name) => `url:${name}`,
+    availableObjectFilenames: ['Ava.blend', 'Ava.glb', 'Piano.blend', 'Piano.glb'],
+    ensureObjectCatalogLoadedForPreset: async () => {}, normalizeUserKey: (value) => value,
+    resolvePresetAvatarFilename: () => 'Ava.glb', findConvertedOutput: () => null,
+    resolvePresetObjectFilename: () => 'Piano.glb', sanitizeInitialSceneTransform: (value) => value,
+    sceneFilenameStem: (name) => name.toLowerCase().replace(/\.(glb|blend)$/, ''),
+    isAvatarSceneObject: (name) => /ava/i.test(name),
+    requestSigmaSceneState: async () => [{ filename: 'old_ava.glb' }, { filename: 'reference.glb' }, { filename: 'unrelated.glb' }],
+    loadObjectInSigma: async (url, filename, options) => { f.order.push(filename); f.loads.push({ url, filename, options }); },
+    applyScenePresetObjectsToSigma: async () => assert.fail('a posed scene must not use the unposed loader'),
+    postSimulationJson: async (url, body) => {
+      f.order.push(url); f.requests.push({ url, body });
+      return response({ version: 1, plan: {}, motion: { version: 1 } });
+    },
+  });
+  const from = source.indexOf('  async function loadPosedSceneInSigma(');
+  vm.runInContext(source.slice(from, source.indexOf('  async function resolveStoragePathUrl(', from)), c);
+  return f;
+}
+
+test('a seated Blender pose plays motion evaluated by Blender instead of being blocked', async () => {
+  const { c, requests, messages, loads, order } = posedFixture();
   await c.runLiveRigPreview();
-  assert.equal(loads, 0);
-  assert.equal(requests.length, 1);
-  assert.equal(messages.length, 0);
-  assert.match(statuses.at(-1).message, /static seated reference is shown instead/);
-  assert.match(statuses.at(-1).message, /cannot apply this Blender starting pose/);
+  assert.deepEqual(order, ['/playback/live-motion', 'Piano.glb', 'Ava.glb']);
+  assert.equal(requests.at(-1).body.avatar_filename, 'Ava.blend');
+  assert.equal(requests.at(-1).body.start_memory_filename, 'avfin10003.json');
+  assert.equal(loads[0].options.partTransforms.Bench, 'bench-transform');
+  assert.deepEqual(Object.keys(loads[0].options.partTransforms), ['Bench']);
+  assert.equal(loads[1].options.hidden, true);
+  assert.equal(loads[1].options.transform, 'avatar-transform');
+  assert.deepEqual(messages.filter((m) => m.type === 'remove-model').map((m) => m.filename), ['old_ava.glb', 'reference.glb']);
+  assert.equal(messages.at(-1).type, 'live-plan');
+  assert.equal(messages.at(-1).payload.motion.version, 1);
 });
 
-test('a seated pose restores the matching reference before failing without changing unrelated objects', async () => {
-  const { c, config, requests, statuses } = fixture();
-  config.presets[0].initial_scene.avatar_pose = { bones: {} };
-  c.requestSigmaSceneState = async () => [
-    { filename: 'ava.glb' }, { filename: 'piano.glb' }, { filename: 'unrelated.glb' },
-  ];
-  c.isAvatarSceneObject = (name) => name === 'ava.glb';
-  c.collectPresetSceneObjects = () => [{ filename: 'piano.blend' }];
-  c.sceneFilenameStem = (name) => name.replace(/\.(glb|blend)$/, '');
-  let options;
-  c.applyScenePresetObjectsToSigma = async (_config, value) => { options = value; };
-  await c.runLiveRigPreview();
-  assert.equal(options.requireReference, true);
-  assert.deepEqual(Array.from(options.replaceFilenames), ['ava.glb', 'piano.glb']);
-  assert.equal(requests.length, 1);
-  assert.match(statuses.at(-1).message, /static seated reference is shown instead/);
-});
-
-test('a missing or nonmatching static reference preserves the existing scene and reports the limitation', async () => {
-  for (const failure of ['load', 'mismatch']) {
-    const { c, config, requests, statuses } = fixture();
-    config.presets[0].initial_scene.avatar_pose = { bones: {} };
-    c.requestSigmaSceneState = async () => [{ filename: 'ava.glb' }];
-    if (failure === 'mismatch') c.matchesReferencePose = async () => false;
-    c.console = { warn() {} };
-    let loads = 0;
-    c.applyScenePresetObjectsToSigma = async () => { loads++; throw new Error('missing asset'); };
+test('a failed Blender motion leaves the current scene untouched and reports why', async () => {
+  for (const reply of [response({ detail: 'Ava.blend not found in storage' }, 404), response({ version: 1, plan: {} })]) {
+    const { c, statuses, messages, loads } = posedFixture();
+    c.postSimulationJson = async () => reply;
     await c.runLiveRigPreview();
-    assert.equal(loads, failure === 'load' ? 1 : 0);
-    assert.equal(requests.length, 1);
-    assert.match(statuses.at(-1).message, /existing scene was preserved/);
+    assert.equal(loads.length, 0);
+    assert.equal(messages.length, 0);
+    assert.equal(statuses.at(-1).tone, 'error');
+    assert.match(statuses.at(-1).message, /not found in storage|no Blender motion/);
   }
+});
+
+test('a missing Blender source or a failed model load never sends a plan', async () => {
+  const missing = posedFixture();
+  missing.c.availableObjectFilenames = ['Ava.glb', 'Piano.glb'];
+  await missing.c.runLiveRigPreview();
+  assert.equal(missing.order.length, 0);
+  assert.match(missing.statuses.at(-1).message, /Blender file for Ava\.glb was not found/);
+  const failed = posedFixture();
+  failed.c.loadObjectInSigma = async () => { throw new Error('network'); };
+  await failed.c.runLiveRigPreview();
+  assert.ok(!failed.messages.some((m) => m.type === 'live-plan' || m.type === 'remove-model'));
+  assert.equal(failed.statuses.at(-1).tone, 'error');
 });
 
 test('validation and backend failures stay visible after the dialog is dismissed', async () => {
