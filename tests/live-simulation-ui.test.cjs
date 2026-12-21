@@ -112,6 +112,16 @@ test('a seated Blender pose plays motion evaluated by Blender instead of being b
   assert.equal(messages.at(-1).payload.motion.version, 1);
 });
 
+test('live motion follows the scene duration: N/A repeats, a number plays once for that long', async () => {
+  for (const [setting, repeat, seconds] of [['N/A', true, 6], [20, false, 20], [undefined, false, 6]]) {
+    const f = posedFixture();
+    f.config.simulation = { duration_seconds: setting };
+    await f.c.runLiveRigPreview();
+    assert.equal(f.messages.at(-1).payload.repeat, repeat);
+    assert.equal(f.requests.at(-1).body.duration_seconds, seconds);
+  }
+});
+
 test('a scene already showing Ava in her starting pose is animated without downloading it again', async () => {
   const f = posedFixture();
   f.scene = [{ filename: 'Piano.glb', presetPlaced: true }, { filename: 'Ava.glb', presetPlaced: true, posed: true }];

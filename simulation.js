@@ -1333,7 +1333,9 @@ function initializeSimulation() {
         if (!isCurrentSession(session)) return;
         psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
       }
-      const durationSeconds = Number(simulationDurationInput.value || 0);
+      // Same meaning as Play: a number plays once for that long, N/A repeats.
+      const configuredDuration = config.simulation?.duration_seconds;
+      const durationSeconds = Number(typeof configuredDuration === 'number' ? configuredDuration : simulationDurationInput.value || 0);
       const memoryFilename = zipFile
         ? (config.simulation?.start_memory_filename || [...savedMemorySnapshot.filenames].sort()[0])
         : (simulationMemoryManual.value.trim() || simulationMemorySelect.value || null);
@@ -1371,6 +1373,7 @@ function initializeSimulation() {
         payload = await readApiResponse(response, 'Live motion');
         if (!isCurrentSession(session)) return;
         if (!payload.motion) throw new Error('The server returned no Blender motion.');
+        payload.repeat = configuredDuration === 'N/A';
         setSimulationStatus('Motion ready. Loading the scene…', 'info');
         await loadPosedSceneInSigma(posedScene, avatarFilename, { replaceFilenames, isCurrent: () => isCurrentSession(session) });
       } else {

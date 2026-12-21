@@ -3,6 +3,8 @@
 //   Rigify constraints and IK. These are applied exactly, with no retargeting.
 // - otherwise: an experimental conversion of Blender pose-local tracks. This is
 //   an axis approximation, not a rig retargeter.
+const REPEAT_BLEND_SECONDS = 0.5;
+
 export function createLivePreview(THREE, getModels, report) {
   let active = null;
   const axis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
@@ -52,6 +54,7 @@ export function createLivePreview(THREE, getModels, report) {
   function applyMotion(state, frame) {
     const deform = new THREE.Matrix4();
     const { frames, matrices } = state.motion;
+    const last = frames.length - 1;
     let low = 0;
     let high = frames.length - 1;
     while (high - low > 1) {
@@ -59,8 +62,14 @@ export function createLivePreview(THREE, getModels, report) {
       if (frames[mid] <= frame) low = mid;
       else high = mid;
     }
-    const t = high === low ? 0 : Math.min(1, Math.max(0, (frame - frames[low]) / (frames[high] - frames[low])));
-    const a = matrices[low], b = matrices[high];
+    let t = high === low ? 0 : Math.min(1, Math.max(0, (frame - frames[low]) / (frames[high] - frames[low])));
+    let a = matrices[low], b = matrices[high];
+    if (frame > frames[last] && state.repeat) {
+      // Between repeats, ease from the last sample back to the first.
+      t = Math.min(1, (frame - frames[last]) / (state.plan.fps * REPEAT_BLEND_SECONDS));
+      a = matrices[last];
+      b = matrices[0];
+    }
     state.rig.updateWorldMatrix(true, false);
     for (const { bone, index, bind } of state.targets) {
       const m = Array.from({ length: 12 }, (_, i) => a[index * 12 + i] + (b[index * 12 + i] - a[index * 12 + i]) * t);
@@ -104,11 +113,15 @@ export function createLivePreview(THREE, getModels, report) {
       requestId, rig: rig.object, targets: rig.targets, motion, plan, rootMotionKeys,
       rigBasePosition: rig.object.position.clone(),
       startedAt: performance.now(), ended: false,
+      // Repeating a motion that travels would snap the avatar back each time.
+      repeat: payload.repeat === true && !rootMotionKeys && motion.frames.length > 1,
     };
     applyMotion(active, plan.frame_start);
     rig.object.visible = true;
     posed.add(rig.object);
-    report(requestId, 'info', 'Playing the motion from your Map.');
+    report(requestId, 'info', active.repeat
+      ? 'Playing the motion from your Map on repeat. Press Stop to end it.'
+      : 'Playing the motion from your Map.');
   }
 
   function stop() {
@@ -295,7 +308,13 @@ export function createLivePreview(THREE, getModels, report) {
   function update(now) {
     if (!active || active.ended) return;
     const { plan, rest, tracks, rootMotionKeys, rigBasePosition } = active;
-    const frame = Math.min(plan.frame_end, plan.frame_start + Math.max(0, now - active.startedAt) * plan.fps / 1000);
+    const elapsed = Math.max(0, now - active.startedAt) * plan.fps / 1000;
+    if (active.repeat) {
+      const cycle = plan.frame_end - plan.frame_start + plan.fps * REPEAT_BLEND_SECONDS;
+      applyMotion(active, plan.frame_start + elapsed % cycle);
+      return;
+    }
+    const frame = Math.min(plan.frame_end, plan.frame_start + elapsed);
 
     if (rootMotionKeys && rootMotionKeys.length) {
       const root = sample(rootMotionKeys, frame);

@@ -169,6 +169,32 @@ test('Blender motion lands exactly on its deformation through a render update, t
   assert.deepEqual(point(1), [6, 0, 0]);
 });
 
+test('a repeating motion keeps moving until Stop and returns smoothly to its start', () => {
+  const { model, bones, skeleton } = skinnedModel();
+  const messages = [];
+  const preview = createLivePreview(REAL, () => new Map([['ava.glb', model]]), (...args) => messages.push(args));
+  const x = () => new REAL.Vector3().applyMatrix4(skeleton.boneInverses[1]).applyMatrix4(bones[1].matrixWorld).x;
+  const payload = { ...motionPayload(), repeat: true };
+  payload.plan.root_motion = null;
+  const now = performance.now;
+  try {
+    performance.now = () => 0;
+    preview.start(payload, 'req', true);
+  } finally { performance.now = now; }
+  assert.match(messages.at(-1)[2], /on repeat/);
+  // One second of motion (x 6 to 8), then half a second easing back.
+  for (const [ms, expected] of [[0, 6], [500, 7], [1000, 8], [1250, 7], [1500, 6], [2000, 7], [180500, 7]]) {
+    preview.update(ms);
+    assert.ok(Math.abs(x() - expected) < 1e-6, `${ms} ms: ${x()}`);
+  }
+  assert.equal(messages.length, 1);
+  preview.stop();
+  assert.ok(Math.abs(x() - 6) < 1e-6);
+  preview.start({ ...motionPayload(), repeat: true }, 'walk', true);
+  preview.update(performance.now() + 60000);
+  assert.match(messages.at(-1)[2], /Motion finished/, 'a walk plays once instead of snapping back');
+});
+
 test('a starting pose is shown without a motion and survives render updates', () => {
   const { model, bones, skeleton } = skinnedModel();
   const preview = createLivePreview(REAL, () => new Map([['ava.glb', model]]), () => {});
