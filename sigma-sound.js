@@ -1,6 +1,7 @@
 // Plays the recorded piano sound that belongs to a live performance.
 const FILES = {
   'ava-symbolic-piano-c675761bb592': './audio/ava-symbolic-piano-c675761bb592.mp3',
+  'ava-symbolic-piano-c675761bb592-pedal': './audio/ava-symbolic-piano-c675761bb592-pedal.mp3',
 };
 
 export function createLiveSound(base = import.meta.url) {

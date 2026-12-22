@@ -180,7 +180,7 @@
     // The page around Sigma calls this from the Simulate live click.
     window.prepareLiveSound = () => {
       liveSound.prepare();
-      loadFabric('ava-symbolic-piano-c675761bb592').catch(() => {});
+      loadFabric('ava-symbolic-piano-c675761bb592-pedal').catch(() => {});
     };
     const livePreview = createLivePreview(THREE, () => loadedModels, reportLive, liveSound, loadFabric);
     animate();
