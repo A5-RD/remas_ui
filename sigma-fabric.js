@@ -7,6 +7,7 @@
 const FILES = {
   'ava-symbolic-piano-c675761bb592': './fabric/ava-symbolic-piano-c675761bb592.bin?v=20261221dress',
   'ava-symbolic-piano-c675761bb592-pedal': './fabric/ava-symbolic-piano-c675761bb592-pedal.bin?v=20261222pedal',
+  'ava-piano-a9d5d52f2be5': './fabric/ava-piano-a9d5d52f2be5.bin',
 };
 const TYPES = { f4: Float32Array, u4: Uint32Array, u2: Uint16Array, i2: Int16Array, u1: Uint8Array, i1: Int8Array };
 const ABOVE_SKIN = 0.005;         // fabric this close behind skin is still drawn on top of it
