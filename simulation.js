@@ -1181,6 +1181,22 @@ function initializeSimulation() {
     return models;
   }
 
+  // A file the saved scene places is shown where the scene puts it, not fitted to the view.
+  async function scenePlacementFor(filename) {
+    try {
+      const config = await readApiResponse(await fetchApi('/api/blender/scene-config'), 'Scene configuration');
+      if (!config || config.source === 'default') return null;
+      const presets = Array.isArray(config.presets) ? config.presets
+        : Object.entries(config.presets || {}).map(([id, value]) => ({ id, ...(value || {}) }));
+      const preset = presets.find((item) => item.id === config.default) || presets[0];
+      const initialScene = preset?.initial_scene && typeof preset.initial_scene === 'object' ? preset.initial_scene : {};
+      return collectPosedSceneModels(initialScene).get(filename) || null;
+    } catch (error) {
+      console.warn('[upload] scene placement unavailable:', filename, error?.message || error);
+      return null;
+    }
+  }
+
   async function fetchAvatarStartPose(avatarFilename) {
     const blend = findAvatarBlend(avatarFilename);
     if (!blend) throw new Error(`the Blender file for ${avatarFilename} is missing`);
@@ -2719,7 +2735,9 @@ function initializeSimulation() {
       } else {
         addObjectToList(filename, downloadURL);
         sigmaBtn.click();
-        await loadObjectInSigma(downloadURL, filename);
+        const placement = await scenePlacementFor(filename);
+        if (placement) await loadObjectInSigma(downloadURL, filename, { ...placement, fitView: false });
+        else await loadObjectInSigma(downloadURL, filename);
       }
       statusItem.remove();
       const objectsList = document.getElementById('objects-list');

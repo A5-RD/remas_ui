@@ -50,7 +50,7 @@ class Element {
   }
 }
 
-function harness() {
+function harness(placements = {}) {
   const list = new Element(), input = new Element(), button = new Element();
   button.textContent = '+';
   const alerts = [], loaded = [];
@@ -74,6 +74,7 @@ function harness() {
       return li;
     },
     sigmaBtn: { click() {} }, loadObjectInSigma: (...args) => loaded.push(args),
+    scenePlacementFor: async (filename) => placements[filename] || null,
     debugGetBlendHeader() {}, confirm: () => true, alert: message => alerts.push(message),
     console: { info() {}, warn() {}, error() {} },
   };
@@ -170,5 +171,17 @@ test('successful renderable upload adds object row and loads Sigma', async () =>
   await flush();
   assert.deepEqual(rows(list), ['model.glb']);
   assert.deepEqual(loaded, [['model-url', 'model.glb']]);
+  assert.deepEqual(alerts, []);
+});
+
+test('an uploaded model the saved scene places appears where the scene puts it', async () => {
+  const placement = { transform: { position: [1, 2, 0], rotation: [0, 0, -1.57], scale: [1.026, 1.026, 1.026] },
+    partTransforms: { Bench: { position: [0, -1, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } } };
+  const { list, input, loaded, alerts } = harness({ 'piano.glb': placement });
+  input.files = [file('piano.glb')];
+  await input.listeners.change();
+  await flush();
+  assert.deepEqual(rows(list), ['piano.glb']);
+  assert.deepEqual(JSON.parse(JSON.stringify(loaded)), [['model-url', 'piano.glb', { ...placement, fitView: false }]]);
   assert.deepEqual(alerts, []);
 });
