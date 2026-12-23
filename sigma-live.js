@@ -227,10 +227,14 @@ export function createLivePreview(THREE, getModels, report, sound = null, loadFa
     rig.object.updateMatrixWorld(true);
     active.soft = createSoftParts(THREE, rig.object, rig.meshes, motion);
     posed.add(rig.object);
-    if (motion.sound) report(requestId, 'info', `Ava is playing the piano.${active.repeat ? ' The piece repeats until you press Stop.' : ''}`, true);
+    const map = typeof payload.memory_filename === 'string' ? payload.memory_filename : 'your Map';
+    // Say so when a piano is in the scene but this motion does not play it.
+    const notPiano = [...getModels().keys()].some((name) => /piano/i.test(name))
+      ? ` ${map} is not a piano Map, so no keys go down, there is no sound and the dress does not flow.` : '';
+    if (motion.sound) report(requestId, 'info', `Ava is playing the piano from ${map}.${active.repeat ? ' The piece repeats until you press Stop.' : ''}`, true);
     else report(requestId, 'info', active.repeat
-      ? 'Playing the motion from your Map on repeat. Press Stop to end it.'
-      : 'Playing the motion from your Map.', true);
+      ? `Playing the motion from ${map} on repeat. Press Stop to end it.${notPiano}`
+      : `Playing the motion from ${map}.${notPiano}`, true);
   }
 
   function stop() {

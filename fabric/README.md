@@ -18,3 +18,7 @@ changes in REMAS, make it again (about 30 minutes) from the REMAS folder:
 
 The second step needs numpy and scipy. If the GLB holds a different dress, it
 says so and stops.
+
+The file records which motion it was simulated with. REMAS's
+`tests/test_performance_chain.py` fails when that motion has changed since, and
+`OBJECT_REQUIREMENTS.md` there lists everything that has to change together.

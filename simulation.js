@@ -1318,9 +1318,10 @@ function initializeSimulation() {
       // Same meaning as Play: a number plays once for that long, N/A repeats.
       const configuredDuration = config.simulation?.duration_seconds;
       const durationSeconds = Number(typeof configuredDuration === 'number' ? configuredDuration : simulationDurationInput.value || 0);
-      const memoryFilename = zipFile
-        ? (config.simulation?.start_memory_filename || [...savedMemorySnapshot.filenames].sort()[0])
-        : (simulationMemoryManual.value.trim() || simulationMemorySelect.value || null);
+      // A Map typed by hand wins; then the scene's own starting Map, so selecting
+      // another Map in the list to look at it never changes what the scene plays.
+      const memoryFilename = simulationMemoryManual.value.trim() || config.simulation?.start_memory_filename ||
+        (zipFile ? [...savedMemorySnapshot.filenames].sort()[0] : simulationMemorySelect.value) || null;
       if (!memoryFilename || !/^[a-z]{5}[0-9]{5}\.json$/.test(memoryFilename)) throw new Error('Choose a valid starting Map.');
       if (zipFile && !savedMemorySnapshot.filenames.includes(memoryFilename)) throw new Error(`Starting Map ${memoryFilename} is not in the ZIP.`);
       if (!Number.isFinite(durationSeconds) || durationSeconds < 1 || durationSeconds > 30) throw new Error('Duration must be between 1 and 30 seconds.');

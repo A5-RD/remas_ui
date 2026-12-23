@@ -269,6 +269,20 @@ test('selected memory ZIP is uploaded before its configured starting memory is p
   assert.equal(requests.at(-1).body.start_memory_filename, 'other10001.json');
 });
 
+test("the scene's starting Map is played even when another Map is selected, and a typed Map still wins", async () => {
+  const picked = fixture();
+  picked.config.simulation.start_memory_filename = 'avfin10003.json';
+  picked.c.simulationMemorySelect.value = 'avnrd10005.json';
+  await picked.c.runLiveRigPreview();
+  assert.equal(picked.requests.at(-1).body.start_memory_filename, 'avfin10003.json');
+
+  const typed = fixture();
+  typed.config.simulation.start_memory_filename = 'avfin10003.json';
+  typed.c.simulationMemoryManual.value = 'pnscl20034.json';
+  await typed.c.runLiveRigPreview();
+  assert.equal(typed.requests.at(-1).body.start_memory_filename, 'pnscl20034.json');
+});
+
 test('sidebar status is accessible and updated by the status function', () => {
   assert.match(html, /id="right-panel-sim-status"[^>]*role="status"[^>]*aria-live="polite"/);
   assert.match(source, /rightPanelSimText\.textContent = message/);
