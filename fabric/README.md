@@ -1,9 +1,10 @@
 # Dress motion for Simulate live
 
-`ava-piano-a9d5d52f2be5.bin` is Ava's dress for the piece Simulate live plays
-(experience session `a9d5d52f2be5`), simulated by Blender's cloth solver with
+`ava-piano-f8e0cc8e7a53.bin` is Ava's dress for the piece Simulate live plays
+(experience session `f8e0cc8e7a53`), simulated by Blender's cloth solver with
 the fabric authored in `ava_belted_cloth_hair_texture.blend`. `sigma-fabric.js`
-replays it. The `ava-symbolic-piano-c675761bb592` files are the earlier piece,
+replays it. `ava-piano-a9d5d52f2be5.bin` is the piece before it. The
+`ava-symbolic-piano-c675761bb592` files are the earliest piece,
 with and without her right foot on the sustain pedal.
 
 If it is shorter than the piece, the player sways back and forth through it.
@@ -14,7 +15,7 @@ changes in REMAS, make it again (about 30 minutes) from the REMAS folder:
     blender --background --factory-startup AVA.blend --python-exit-code 1 \
         --python src/visualization/bake_live_dress.py -- PIANO.blend dress.npz
     python src/visualization/pack_live_dress.py dress.npz AVA.glb \
-        ../remas_ui/fabric/ava-piano-a9d5d52f2be5.bin
+        ../remas_ui/fabric/ava-piano-f8e0cc8e7a53.bin
 
 The second step needs numpy and scipy. If the GLB holds a different dress, it
 says so and stops.

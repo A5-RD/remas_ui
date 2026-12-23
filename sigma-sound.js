@@ -3,6 +3,7 @@ const FILES = {
   'ava-symbolic-piano-c675761bb592': './audio/ava-symbolic-piano-c675761bb592.mp3',
   'ava-symbolic-piano-c675761bb592-pedal': './audio/ava-symbolic-piano-c675761bb592-pedal.mp3',
   'ava-piano-a9d5d52f2be5': './audio/ava-piano-a9d5d52f2be5.mp3',
+  'ava-piano-f8e0cc8e7a53': './audio/ava-piano-f8e0cc8e7a53.mp3',
 };
 
 export function createLiveSound(base = import.meta.url) {
