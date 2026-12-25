@@ -1,28 +1,35 @@
-// Plays the recorded piano sound that belongs to a live performance.
-const FILES = {
-  'ava-symbolic-piano-c675761bb592': './audio/ava-symbolic-piano-c675761bb592.mp3',
-  'ava-symbolic-piano-c675761bb592-pedal': './audio/ava-symbolic-piano-c675761bb592-pedal.mp3',
-  'ava-piano-a9d5d52f2be5': './audio/ava-piano-a9d5d52f2be5.mp3',
-  'ava-piano-f8e0cc8e7a53': './audio/ava-piano-f8e0cc8e7a53.mp3',
-};
-
-export function createLiveSound(base = import.meta.url) {
+// Plays the sound of a live piano performance: the server made it from how far Ava's fingers
+// pushed the piano's keys and her foot its sustain pedal, and sends it with the motion
+// (`motion.sound.data`, or `motion.sound.error` when the piano could not be sounded).
+//
+// The piano is the YDP Grand Piano SoundFont (FreePats project, roberto@zenvoid.org), from
+// the Zenph Studios Yamaha Disklavier Pro samples, licensed CC BY 3.0
+// (https://creativecommons.org/licenses/by/3.0/).
+export function createLiveSound() {
   let context = null;
   let source = null;
   let startedAt = 0;
-  const buffers = new Map();
+  let decoded = { data: null, buffer: null };
 
-  function load(id) {
-    if (!FILES[id]) return Promise.reject(new Error('This page has no sound for the performance. Reload the page to update it.'));
-    if (!buffers.has(id)) {
-      const loading = fetch(new URL(FILES[id], base)).then((response) => {
-        if (!response.ok) throw new Error(`The piano sound could not be loaded (${response.status}).`);
-        return response.arrayBuffer();
-      }).then((data) => context.decodeAudioData(data));
-      loading.catch(() => buffers.delete(id));
-      buffers.set(id, loading);
+  function bytes(base64) {
+    const text = atob(base64);
+    const out = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
+    return out.buffer;
+  }
+
+  function decode(sound) {
+    if (!sound || typeof sound !== 'object') return Promise.reject(new Error('The performance has no sound.'));
+    if (typeof sound.error === 'string') return Promise.reject(new Error(sound.error));
+    if (typeof sound.data !== 'string' || !sound.data) return Promise.reject(new Error('The performance has no sound.'));
+    if (decoded.data !== sound.data) {
+      const buffer = new Promise((resolve, reject) => {
+        context.decodeAudioData(bytes(sound.data), resolve, reject);
+      });
+      buffer.catch(() => { if (decoded.buffer === buffer) decoded = { data: null, buffer: null }; });
+      decoded = { data: sound.data, buffer };
     }
-    return buffers.get(id);
+    return decoded.buffer;
   }
 
   function stop() {
@@ -40,12 +47,11 @@ export function createLiveSound(base = import.meta.url) {
       if (!Context) return;
       context ||= new Context();
       context.resume?.().catch?.(() => {});
-      for (const id of Object.keys(FILES)) load(id).catch(() => {});
     },
-    async ready(id) {
+    async ready(sound) {
       if (!context) this.prepare();
       if (!context) throw new Error('This browser cannot play sound.');
-      const buffer = await load(id);
+      const buffer = await decode(sound);
       if (context.state !== 'running') {
         await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, 500))]);
       }

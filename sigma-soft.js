@@ -1,7 +1,6 @@
 // Lets Ava's dress and hair flow while a Blender motion plays.
 //
-// Moves the hair, and the dress only where no recorded Blender cloth is available
-// (see sigma-fabric.js). Blender's own solvers are too slow to run live, so this
+// Moves the hair and the dress. Blender's own solvers are too slow to run live, so this
 // simulates the loose parts in the browser instead: particles
 // spread over the mesh are pulled toward where the rig puts them, lag behind,
 // sag and swing, and are kept outside the body. Where the dress may move comes
