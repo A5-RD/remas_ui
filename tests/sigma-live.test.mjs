@@ -324,7 +324,7 @@ test('the sound played is the one the server made from her keys, or says why the
   }
 });
 
-test('loose parts lag, sag and settle within reach while held parts stay put', () => {
+test('a skirt hangs as cloth that keeps its length, within reach, while held parts stay put', () => {
   // A strip hanging from a bone at the waist; the anchors hold its top edge.
   const geometry = new REAL.PlaneGeometry(0.2, 0.6, 8, 24).translate(0, 0.7, 0);
   const count = geometry.attributes.position.count;
@@ -343,24 +343,41 @@ test('loose parts lag, sag and settle within reach while held parts stay put', (
     held.push(y > 0.9 ? 255 : 0);
   }
   const base64 = (array) => Buffer.from(array.buffer).toString('base64');
+  // Placed in the scene as a preset places Ava: turned and moved after loading.
+  rig.rotation.y = 1.54;
+  rig.position.set(-0.23, -0.43, -1.18);
+  rig.updateMatrixWorld(true);
   const soft = createSoftParts(REAL, rig, [mesh], { dress: { object: 'BeltedShirtDress', point_scale: 1e-4,
     points: base64(Int16Array.from(spots, (v) => Math.round(v * 1e4))), held: base64(Uint8Array.from(held)) } });
   assert.equal(soft.parts.length, 1);
   assert.notEqual(mesh.material, material);
   const [part] = soft.parts;
+  assert.ok(part.cloth.some((c) => c > 0), 'the strip below the held edge is cloth');
+  const aside = geometry.attributes.softAside.array;
+  assert.ok(aside.every((v) => Math.abs(v) < 0.05), 'each vertex sits beside its own particles, wherever the scene puts her');
   const far = () => Array.from({ length: part.count }, (_, i) => Math.hypot(...[0, 1, 2].map((c) => part.place[i * 3 + c] - part.goal[i * 3 + c])));
   let most = 0;
+  const ratios = [];
   for (let frame = 0; frame < 600; frame++) {
     bone.position.x = 0.1 * Math.sin(frame / 10);
     rig.updateMatrixWorld(true);
     soft.update(1 / 60);
     far().forEach((distance, i) => {
-      assert.ok(distance <= part.settings.reach * part.loose[i] + 1e-6 || part.loose[i] < 0.01, 'stays within reach');
-      if (part.loose[i] < 0.01) assert.ok(distance < 1e-6, 'held cloth follows the body');
-      most = Math.max(most, distance);
+      if (part.cloth[i]) assert.ok(distance <= part.settings.cloth.reach + 1e-6, 'cloth stays within reach');
+      else if (part.loose[i] >= 0.01) assert.ok(distance <= part.settings.reach * part.loose[i] + 1e-6, 'rippling cloth stays within reach');
+      else assert.ok(distance < 1e-6, 'held cloth follows the body');
+      if (part.cloth[i]) most = Math.max(most, distance);
     });
+    for (let e = 0; e < part.threads.length; e += 2) {
+      const [a, b] = [part.threads[e], part.threads[e + 1]];
+      ratios.push(Math.hypot(...[0, 1, 2].map((c) => part.place[a * 3 + c] - part.place[b * 3 + c])) / part.threadLength[e / 2]);
+    }
   }
-  assert.ok(most > 0.02, `the hem visibly moves (${most})`);
+  assert.ok(most > 0.02, `the hem visibly swings (${most})`);
+  ratios.sort((a, b) => a - b);
+  const typical = ratios[Math.floor(ratios.length * 0.95)], longest = ratios.at(-1);
+  assert.ok(typical < 1.1 && longest < 1.5, `the cloth does not stretch like rubber (${typical}, at most ${longest})`);
+  assert.ok(part.turns.every(Number.isFinite), 'how the cloth turns is always known');
   soft.dispose();
   assert.equal(mesh.material, material);
   assert.equal(geometry.attributes.softLink, undefined);
