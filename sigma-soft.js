@@ -31,7 +31,8 @@ const PARTS = {
       lap: 0.05,            // light hold where it lies on her thighs, so it does not slide off
       friction: 0.8,        // of her skin and the seat
       clearance: 0.012,     // and never nearer her skin than the dress sits on it, up to this,
-      least: 0.003,         // and its lowest vertex never nearer than this
+      least: 0.003,         // and its lowest vertex never nearer than this.
+      rest: 0.006,          // Where the rig holds it away from her, as over her lap, it falls and lies this near.
       reach: 0.6,           // never further than this from where the rig puts it
       settle: 2.5,          // seconds it hangs before the motion starts
     },
@@ -760,7 +761,7 @@ transformed += ${offset};`);
   // as it sits in the pose, but always outside her.
   function feelSkin(part, from, every) {
     const { count, goal, place, touching, clearance, below } = part;
-    const { clearance: highest, least: lowest } = part.settings.cloth;
+    const { clearance: highest, least: lowest, rest } = part.settings.cloth;
     for (let i = from; i < count; i += every) {
       // Only the skirt and belt rest on her skin.
       if (!part.lower[i]) continue;
@@ -782,11 +783,12 @@ transformed += ${offset};`);
       for (let k = 0; k < 2; k++) {
         const s = touching[i * 2 + k];
         if (s < 0) continue;
-        // Where the rig puts it far from this skin, as when it hangs past her knee,
-        // the pose says nothing about how close it lies.
+        // Where the rig puts it far from this skin, as over her lap, where the rig tents the
+        // skirt above her thighs, or past her knee, the pose says nothing about how close it
+        // lies: it falls onto her and lies there as fabric does.
         const p = s * 3, at = skin.place;
         const away = len3(goal[j] - at[p], goal[j + 1] - at[p + 1], goal[j + 2] - at[p + 2]);
-        const posed = away > 0.03 ? most : heightOver(s, goal[j], goal[j + 1], goal[j + 2]);
+        const posed = away > 0.03 ? Math.max(least, rest) : heightOver(s, goal[j], goal[j + 1], goal[j + 2]);
         clearance[i * 2 + k] = Math.min(most, Math.max(least, posed));
       }
     }
