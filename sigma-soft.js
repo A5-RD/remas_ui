@@ -15,6 +15,7 @@ const GRAVITY = 9.81;
 const PARTS = {
   dress: {
     cell: 0.022, fine: 0.014, hertz: 1.15, damping: 1.6, sag: 0.34, air: 0.75, reach: 0.09, iterations: 4, stiff: 1,
+    skin: 0.004,            // The blouse and sleeves never nearer the skin they cover than this.
     // How the skirt behaves as cloth.
     cloth: {
       // Many small steps keep the threads taut, so the skirt hangs like cotton, not rubber.
@@ -31,8 +32,8 @@ const PARTS = {
       lap: 0.05,            // light hold where it lies on her thighs, so it does not slide off
       friction: 0.8,        // of her skin and the seat
       clearance: 0.012,     // and never nearer her skin than the dress sits on it, up to this,
-      least: 0.003,         // and its lowest vertex never nearer than this.
-      rest: 0.006,          // Where the rig holds it away from her, as over her lap, it falls and lies this near.
+      least: 0.005,         // and its lowest vertex never nearer than this.
+      rest: 0.009,          // Where the rig holds it away from her, as over her lap, it falls and lies this near.
       reach: 0.6,           // never further than this from where the rig puts it
       settle: 2.5,          // seconds it hangs before the motion starts
     },
@@ -47,6 +48,16 @@ const BODY = {
 };
 // Her thighs, from hip to knee, which the skirt lies on and the seat is under.
 const THIGHS = ['L', 'R'].map((s) => [`DEF-thigh.${s}`, `DEF-shin.${s}`]);
+
+// Which part of her a bone moves: her trunk and head (0), an arm (1, 2) or a leg (3, 4). The
+// blouse and sleeves rest on the skin of the part they cover only: where her arm passes into
+// her chest, a sleeve kept off her chest would go into her arm.
+function limbOf(name) {
+  const right = /\.R(\.\d+)?$/.test(name) ? 1 : 0;
+  if (/shoulder|upper_arm|forearm|hand|palm|thumb|f_index|f_middle|f_ring|f_pinky/.test(name)) return 1 + right;
+  if (/thigh|shin|foot|toe/.test(name)) return 3 + right;
+  return 0;
+}
 
 // Math.hypot is several times slower.
 const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
@@ -175,6 +186,7 @@ export function createSoftParts(THREE, rig, meshes, motion) {
       new THREE.Vector3().setFromMatrixPosition(skeleton.boneInverses[i].clone().invert()));
   });
   const boneNamed = (name) => skeleton.bones.findIndex((bone) => (bone.userData?.name || bone.name) === name);
+  const limbs = Uint8Array.from(skeleton.bones, (bone) => limbOf(bone.userData?.name || bone.name));
   const nameOf = (mesh) => {
     const names = [];
     for (let node = mesh; node && node !== rig; node = node.parent) names.push(node.userData?.name || node.name || '');
@@ -249,7 +261,8 @@ export function createSoftParts(THREE, rig, meshes, motion) {
     }
     facing.set(smoothed);
     const table = 1 << 14;
-    return { count, rest, facing, pieces, boneIndex, boneWeight, table, size: 0.03,
+    const limb = Uint8Array.from({ length: count }, (_, i) => limbs[boneIndex[i * BONES]]);
+    return { count, rest, facing, pieces, boneIndex, boneWeight, limb, table, size: 0.03,
       place: new Float32Array(count * 3), normal: new Float32Array(count * 3), before: new Float32Array(count * 3),
       starts: new Uint32Array(table + 1), order: new Uint32Array(count), hashes: new Uint32Array(count) };
   }
@@ -564,6 +577,7 @@ transformed += ${offset};`);
     const thighs = THIGHS.filter((pair) => pair.every((name) => boneNamed(name) >= 0)).map((pair) => pair.map(boneNamed));
     parts.push({
       kind, links, shared: new Float32Array(count * 3), settings, count, rows: height, rest, loose, cloth, lower, boneIndex, boneWeight,
+      limb: Uint8Array.from({ length: count }, (_, i) => limbs[boneIndex[i * BONES]]),
       edges: Uint32Array.from(edges), texels, texture, turns, turnTexture, turning, first, neighbours,
       threads: Uint32Array.from(threads), threadLength, hangers: Uint32Array.from(hangers), bends: Uint32Array.from(bends), bendLength, tether, tetherLength,
       uniforms: members.toMesh, body, thighs,
@@ -640,7 +654,7 @@ transformed += ${offset};`);
       if (free < 0.01) {
         place[j] = gx; place[j + 1] = gy; place[j + 2] = gz; speed[j] = speed[j + 1] = speed[j + 2] = 0;
         // Even where it is held, the dress lies on her skin, never in it.
-        if (part.turning && part.lower[i]) restOnSkin(part, i);
+        if (part.turning) restOnSkin(part, i);
         continue;
       }
       const omega = 2 * Math.PI * settings.hertz / Math.max(free, 0.12) ** 0.6;
@@ -692,7 +706,7 @@ transformed += ${offset};`);
         place[j] = goal[j] + x * k; place[j + 1] = goal[j + 1] + y * k; place[j + 2] = goal[j + 2] + z * k;
         speed[j] *= 0.9; speed[j + 1] *= 0.9; speed[j + 2] *= 0.9;
       }
-      if (part.turning && part.lower[i]) restOnSkin(part, i);
+      if (part.turning) restOnSkin(part, i);
     }
   }
 
@@ -730,8 +744,9 @@ transformed += ${offset};`);
 
   // The skin point nearest a place, within a few centimetres, and the nearest
   // facing another way (where her thigh meets her belly or the other thigh), or -1.
-  function nearestSkin(x, y, z) {
-    const { place, normal, starts, order, table, size } = skin;
+  // Given a part of her (limbOf), only her skin there.
+  function nearestSkin(x, y, z, part = -1) {
+    const { place, normal, starts, order, table, size, limb } = skin;
     const cx = Math.floor(x / size), cy = Math.floor(y / size), cz = Math.floor(z / size);
     const reach = (1.5 * size) ** 2;
     found[0] = found[1] = -1;
@@ -742,6 +757,7 @@ transformed += ${offset};`);
         const h = hashAt(cx + a, cy + b, cz + c, table);
         for (let k = starts[h]; k < starts[h + 1]; k++) {
           const i = order[k], p = i * 3;
+          if (part >= 0 && limb[i] !== part) continue;
           if (round && normal[p] * normal[first] + normal[p + 1] * normal[first + 1] + normal[p + 2] * normal[first + 2] > 0.3) continue;
           const dx = place[p] - x, dy = place[p + 1] - y, dz = place[p + 2] - z, d = dx * dx + dy * dy + dz * dz;
           if (d < least) { least = d; best = i; }
@@ -763,9 +779,17 @@ transformed += ${offset};`);
     const { count, goal, place, touching, clearance, below } = part;
     const { clearance: highest, least: lowest, rest } = part.settings.cloth;
     for (let i = from; i < count; i += every) {
-      // Only the skirt and belt rest on her skin.
-      if (!part.lower[i]) continue;
       const j = i * 3;
+      if (!part.lower[i]) {
+        // The blouse and sleeves lie on the skin of the part of her they cover: as far off it
+        // as the rig puts them, never nearer than `skin`, the vertex deepest under each included.
+        const [near] = nearestSkin(place[j], place[j + 1], place[j + 2], part.limb[i]);
+        touching[i * 2] = near; touching[i * 2 + 1] = -1;
+        if (near >= 0) {
+          clearance[i * 2] = Math.min(0.03, Math.max(part.settings.skin + below[i], heightOver(near, goal[j], goal[j + 1], goal[j + 2])));
+        }
+        continue;
+      }
       const [near, other] = nearestSkin(place[j], place[j + 1], place[j + 2]);
       // A second skin only where the two meet in a crease, opening outward, never
       // further round a knee, where its flat side would cut through the air.
