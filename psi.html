@@ -169,6 +169,10 @@
     let curvedLinkMeshes = [];
     let selectedBrainArea = null;
     let availableBrainAreas = new Set();
+    // Maps her thought writes while she plays, and Maps it has just written or learned into.
+    // (A short-term Map is marked passing, shown cyan; one just written or learned into, flashUntil.)
+    const addedNodes = new Set();     // every Map her thought added in this performance
+    let flashTimer = null;
 
     function normalizeUserKey(email) {
       return String(email || '').trim().toLowerCase();
@@ -222,6 +226,53 @@
       return { nodes, links: links.filter(link => existing.has(link.target)) };
     }
 
+    // Show what her thought does to the Maps as she plays: a Map it writes appears, one it
+    // forgets goes, and one it learns into flashes. With restart, the Maps it wrote go again.
+    function applyMapEvents(events, restart) {
+      if (!activeGraph) return;
+      const data = activeGraph.graphData();
+      let nodes = data.nodes, links = data.links, changed = false;
+      const drop = id => {
+        nodes = nodes.filter(node => node.id !== id);
+        links = links.filter(link => endpointId(link.source) !== id && endpointId(link.target) !== id);
+        addedNodes.delete(id);
+        changed = true;
+      };
+      if (restart) for (const id of [...addedNodes]) drop(id);
+      const now = Date.now();
+      for (const event of events) {
+        const exists = nodes.some(node => node.id === event.map);
+        if (event.op === 'add' && !exists) {
+          const info = event.node && typeof event.node === 'object' ? event.node : {};
+          const associations = Array.isArray(info.associations) ? info.associations.map(String) : [];
+          const areaId = classifyMap(event.map, { brain_area: info.brain_area, associations }, isLocal);
+          const peers = nodes.filter(node => node.regionId === areaId).length;
+          const [x, y, z] = positionMap(event.map, areaId, { index: peers, count: peers + 1 });
+          nodes = [...nodes, { id: event.map, val: 10, description: String(info.description || ''), regionId: areaId,
+            regionLabel: REGIONS.find(region => region.id === areaId)?.label || areaId, x, y, z, fx: x, fy: y, fz: z,
+            passing: !event.kept }];
+          const ids = new Set(nodes.map(node => node.id));
+          for (const target of associations.join(' ').match(/\b[a-z]{5}\d{5}\b/g) || []) {
+            if (ids.has(target) && target !== event.map) links = [...links, { source: event.map, target }];
+          }
+          addedNodes.add(event.map);
+          changed = true;
+        } else if (event.op === 'remove' && exists) {
+          drop(event.map);
+          continue;
+        }
+        const shown = nodes.find(node => node.id === event.map);
+        if (shown && event.op !== 'remove') shown.flashUntil = now + 1500;
+      }
+      if (changed) {
+        activeGraph.graphData({ nodes, links });
+        createCurvedLinks(activeGraph);
+      }
+      refreshGraphStyles(activeGraph);
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => { if (activeGraph) refreshGraphStyles(activeGraph); }, 1600);
+    }
+
     function endpointId(endpoint) {
       return typeof endpoint === 'object' && endpoint !== null ? endpoint.id : endpoint;
     }
@@ -236,6 +287,8 @@
     }
 
     function graphNodeColor(node) {
+      if ((node.flashUntil || 0) > Date.now()) return '#ffd34d';
+      if (node.passing) return '#00d0ff';
       if (selectedBrainArea) return node.regionId === selectedBrainArea ? '#ffffff' : '#3b3b3b';
       return brightenNodes ? '#ffffff' : '#747b84';
     }
@@ -383,6 +436,11 @@
       window.addEventListener('message', event => {
         if (!embedded || event.source !== window.parent || event.origin !== window.location.origin ||
             !event.data || typeof event.data !== 'object') return;
+        if (event.data.type === 'psi-map-events' && Array.isArray(event.data.events)) {
+          applyMapEvents(event.data.events.filter(item => item && typeof item.map === 'string' &&
+            /^[a-z]{5}[0-9]{5}$/.test(item.map) && ['add', 'remove', 'learn'].includes(item.op)), event.data.restart === true);
+          return;
+        }
         if (event.data.type === 'psi-refresh-maps') {
           if (auth.currentUser) buildGraph(auth.currentUser).catch(showGraphError);
           return;
@@ -517,6 +575,7 @@
       activeGraph = null;
       graphElem.innerHTML = '';
 
+      addedNodes.clear();
       const { nodes, links } = buildAdjacency(memories);
       const dataById = new Map(memories.map(memory => [memory.filename, memory.data]));
       const regionsById = new Map(REGIONS.map(region => [region.id, region]));

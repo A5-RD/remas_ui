@@ -18,10 +18,10 @@ test('opening Sigma only switches the view and never loads objects', () => {
   assert.doesNotMatch(source, /initializeLocalSeatedPreview/);
 });
 
-test('every simulation start requires a supplied scene configuration before using it', () => {
-  for (const name of ['runLiveRigPreview', 'runAvaSimulation']) {
-    const body = source.slice(source.indexOf(`async function ${name}(`));
-    const guard = body.indexOf('requireSuppliedSceneConfig(config);');
-    assert.ok(guard > 0 && guard < body.indexOf('applyScenePresetObjectsToSigma('), name);
-  }
+test('a rendered clip requires a supplied scene configuration; a live run uses what is stored', () => {
+  const render = source.slice(source.indexOf('async function runAvaSimulation('));
+  const guard = render.indexOf('requireSuppliedSceneConfig(config);');
+  assert.ok(guard > 0 && guard < render.indexOf('applyScenePresetObjectsToSigma('));
+  const live = source.slice(source.indexOf('async function runLiveRigPreview('), source.indexOf('async function runAvaSimulation('));
+  assert.ok(!live.includes('requireSuppliedSceneConfig(config);'));
 });

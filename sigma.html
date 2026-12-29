@@ -94,7 +94,7 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-    import { createLivePreview } from './sigma-live.js?v=20261227arms';
+    import { createLivePreview } from './sigma-live.js?v=20261228pause';
     import { createLiveSound } from './sigma-sound.js?v=20261227arms';
 
     if (location.hostname === '127.0.0.1') {
@@ -178,7 +178,10 @@
     const liveSound = createLiveSound();
     // The page around Sigma calls this from the Simulate live click.
     window.prepareLiveSound = () => liveSound.prepare();
-    const livePreview = createLivePreview(THREE, () => loadedModels, reportLive, liveSound);
+    // What her thought does to the Maps as she plays goes to the page, which shows it in Psi.
+    const sendMapEvents = (requestId, events, restart) => window.parent.postMessage(
+      { type: 'sigma-map-events', requestId, events, restart }, window.location.origin);
+    const livePreview = createLivePreview(THREE, () => loadedModels, reportLive, liveSound, sendMapEvents);
     animate();
     const modelListEl = document.getElementById('model-list');
     const dropHint = document.getElementById('drop-hint');
@@ -468,6 +471,18 @@
           livePreview.stop();
           liveRequestId = null;
         }
+        return;
+      }
+      if (event.data?.type === 'live-pause') {
+        if (event.data.requestId !== liveRequestId) return;
+        let pause = null, error = null;
+        try {
+          pause = livePreview.pause();
+        } catch (failure) {
+          error = String(failure?.message || failure);
+        }
+        window.parent.postMessage({ type: 'sigma-live-paused', requestId: event.data.requestId, pause, error },
+          window.location.origin);
         return;
       }
       if (event.data?.type === 'live-plan') {

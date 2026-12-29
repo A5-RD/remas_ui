@@ -113,14 +113,14 @@ test('a seated Blender pose plays motion evaluated by Blender instead of being b
   assert.equal(messages.at(-1).payload.motion.version, 1);
 });
 
-test('no objects load until the user supplies object_presets.json', async () => {
+test('a live run needs no upload: without a saved scene it uses the server presets', async () => {
   const f = posedFixture();
   f.scene = [];
   f.config.source = 'default';
   await f.c.runLiveRigPreview();
-  assert.deepEqual([f.loads.length, f.order.length], [0, 0]);
-  assert.match(f.statuses.at(-1).message, /Choose your object_presets\.json/);
-  assert.equal(f.statuses.at(-1).tone, 'error');
+  assert.equal(f.requests[0].options.method, 'GET');
+  assert.equal(f.messages.at(-1).type, 'live-plan');
+  assert.ok(f.statuses.every((status) => status.tone !== 'error'));
   const supplied = posedFixture();
   supplied.scene = [];
   supplied.config.source = 'uploaded';

@@ -382,3 +382,33 @@ test('a skirt hangs as cloth that keeps its length, within reach, while held par
   assert.equal(mesh.material, material);
   assert.equal(geometry.attributes.softLink, undefined);
 });
+
+test('a performance sends what her thought did to the Maps as it reaches it, and pausing holds her and says where', () => {
+  const { model } = skinnedModel();
+  const { piano } = pianoModel();
+  const sent = [];
+  const preview = createLivePreview(REAL, () => new Map([['ava.glb', model], ['piano.glb', piano]]), () => {}, null,
+    (requestId, events, restart) => sent.push({ requestId, maps: events.map((e) => `${e.op}:${e.map}`), restart }));
+  const payload = performancePayload();
+  payload.repeat = false;
+  delete payload.motion.sound;
+  payload.motion.pose = { bones: [['hand_ik.L', 'location']], scale: 0.001,
+    steps: packed([0, 1, 2].map((r) => Array.from({ length: 49 }, (_, i) => (r + 1) * i))) };
+  payload.motion.maps = { lead_seconds: 0.5, seconds: 1.5, hub: 'pnimp20014', events: [
+    { t: 0.2, op: 'add', map: 'mvhnd00001', node: { brain_area: 'motor_cortex' } },
+    { t: 0.4, op: 'learn', map: 'fqhea30302' },
+    { t: 1.4, op: 'remove', map: 'mvhnd00001' },
+    { t: 0.3, op: 'bogus', map: 'mvhnd00002' }] };
+  payload.motion.sound = undefined;
+  preview.start(payload, 'req', true);
+  preview.update(performance.now() + 1000);     // one second in: half a second of playing
+  assert.deepEqual(sent, [{ requestId: 'req', maps: ['add:mvhnd00001', 'learn:fqhea30302'], restart: false }]);
+  const paused = preview.pause();
+  assert.ok(Math.abs(paused.at_seconds - 1) < 0.05, `${paused.at_seconds}`);
+  const sample = Math.round(paused.at_seconds * 24);
+  assert.deepEqual(paused.pose['hand_ik.L'].location.map((v) => Math.round(v * 1000)), [sample, 2 * sample, 3 * sample]);
+  assert.equal(paused.seconds, 1.5);
+  preview.update(performance.now() + 5000);
+  assert.equal(sent.length, 1, 'a paused performance holds still and sends nothing more');
+  preview.stop();
+});

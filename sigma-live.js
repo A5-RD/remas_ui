@@ -52,7 +52,34 @@ function openPerformance(motion) {
   };
 }
 
-export function createLivePreview(THREE, getModels, report, sound = null) {
+// Where her hand and elbow controls were at one sample of a performance, as pose channels.
+function poseAt(motion, sample) {
+  const pose = motion.pose;
+  if (!pose || !Array.isArray(pose.bones) || !Number.isFinite(pose.scale) || typeof pose.steps !== 'string') return null;
+  const sizes = { location: 3, rotation_quaternion: 4 };
+  if (pose.bones.some((entry) => !Array.isArray(entry) || typeof entry[0] !== 'string' || !sizes[entry[1]])) return null;
+  const rows = pose.bones.reduce((sum, [, channel]) => sum + sizes[channel], 0);
+  const values = unpack(pose.steps, rows, motion.samples, pose.scale);
+  const at = Math.max(0, Math.min(motion.samples - 1, sample));
+  const result = {};
+  let row = 0;
+  for (const [bone, channel] of pose.bones) {
+    result[bone] = result[bone] || {};
+    result[bone][channel] = Array.from({ length: sizes[channel] }, (_, i) => values[(row + i) * motion.samples + at]);
+    row += sizes[channel];
+  }
+  return result;
+}
+
+// What her thought did to the Maps in a performance, valid entries only.
+function mapEvents(motion) {
+  const events = motion.maps?.events;
+  if (!Array.isArray(events)) return [];
+  return events.filter((event) => event && Number.isFinite(event.t) && ['add', 'remove', 'learn'].includes(event.op) &&
+    typeof event.map === 'string' && /^[a-z]{5}[0-9]{5}$/.test(event.map));
+}
+
+export function createLivePreview(THREE, getModels, report, sound = null, onMaps = null) {
   let active = null;
   const axis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
   const axisInverse = axis.clone().invert();
@@ -212,6 +239,7 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
       // Repeating a motion that travels would snap the avatar back each time.
       repeat: payload.repeat === true && !rootMotionKeys && motion.frames.length > 1,
       keys, soft: null, updatedAt: null,
+      mapEvents: mapEvents(motion), mapCursor: 0, frame: plan.frame_start,
     };
     applyMotion(active, plan.frame_start);
     rig.object.visible = true;
@@ -444,6 +472,14 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
         sound.play(active.buffer, active.motion.sound.start_seconds, active.motion.sound.duration_seconds);
         applyMotion(active, plan.frame_start);
       } else applyMotion(active, plan.frame_start + elapsed % cycle);
+      const looped = plan.frame_start + elapsed % cycle;
+      if (looped < active.frame) {
+        // The piece starts again: what her thought did to the Maps starts again with it.
+        active.mapCursor = 0;
+        onMaps?.(active.requestId, [], true);
+      }
+      active.frame = looped;
+      sendMapEvents();
       flow(now, (elapsed % cycle) / plan.fps);
       return;
     }
@@ -460,6 +496,8 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
 
     if (active.motion) {
       applyMotion(active, frame);
+      active.frame = frame;
+      sendMapEvents();
       flow(now, (frame - plan.frame_start) / plan.fps);
     } else for (const track of tracks) {
       const value = sample(track.keys, frame);
@@ -481,6 +519,34 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
     }
   }
 
+  // Send the Map events her thought made up to where the performance has got to.
+  function sendMapEvents() {
+    if (!onMaps || !active.mapEvents?.length) return;
+    const lead = Number.isFinite(active.motion.maps?.lead_seconds) ? active.motion.maps.lead_seconds : 0;
+    const now = (active.frame - active.plan.frame_start) / active.plan.fps - lead;
+    const start = active.mapCursor;
+    while (active.mapCursor < active.mapEvents.length && active.mapEvents[active.mapCursor].t <= now) active.mapCursor++;
+    if (active.mapCursor > start) onMaps(active.requestId, active.mapEvents.slice(start, active.mapCursor), false);
+  }
+
+  // Hold her where she is and say where that is: how far into the motion, her hand and elbow
+  // controls then, and which performance it was. Null when nothing is playing that can be kept.
+  function pause() {
+    if (!active?.motion?.row) return null;
+    const { plan, motion } = active;
+    const sample = Math.round(active.frame - plan.frame_start);
+    const info = {
+      at_seconds: sample / plan.fps,
+      pose: poseAt(motion, sample),
+      performance_id: typeof motion.sound?.id === 'string' ? motion.sound.id : null,
+      seconds: motion.maps?.seconds,
+    };
+    active.ended = true;
+    active.paused = true;
+    if (active.buffer) sound.stop();
+    return info;
+  }
+
   function modelRemoved(object) {
     if (!active || active.rig !== object) return;
     const requestId = active.requestId;
@@ -488,5 +554,5 @@ export function createLivePreview(THREE, getModels, report, sound = null) {
     report(requestId, 'error', 'The preview rig was removed; its original pose was restored.');
   }
 
-  return { start, stop, update, modelRemoved, pose, isPosed: (object) => posed.has(object) };
+  return { start, stop, pause, update, modelRemoved, pose, isPosed: (object) => posed.has(object) };
 }

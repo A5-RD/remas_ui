@@ -414,6 +414,76 @@ function initializeSimulation() {
     }
   }
 
+  // Sigma answers a pause request with where she was held (sigma-live.js pause()).
+  const pendingLivePauses = new Map();
+  function requestSigmaPause(session) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingLivePauses.delete(session.liveId);
+        resolve({ pause: null, error: 'Sigma did not answer the pause.' });
+      }, 3000);
+      pendingLivePauses.set(session.liveId, (reply) => { clearTimeout(timer); resolve(reply); });
+      document.getElementById('sigma-iframe')?.contentWindow?.postMessage(
+        { type: 'live-pause', requestId: session.liveId }, window.location.origin);
+    });
+  }
+
+  // End a live run but leave her where she is: a paused performance stays in its pose.
+  function endLiveSessionInPlace(session) {
+    if (simulationSession !== session) return;
+    ++modalOpenToken;
+    ++simulationSessionToken;
+    simulationSession = null;
+    clearTimeout(session.ackTimeout);
+    session.controller.abort();
+    stopSimulationProgress(session);
+    simulationRunModal.classList.remove('live-preview');
+    setSimulationBusy(false);
+  }
+
+  // Pause a live piano performance: hold her where she is, and keep that. What her thought had
+  // learned by then is written into her Maps and her pose becomes the scene's starting pose, so
+  // the next Simulate live goes on from here with nothing to upload.
+  async function pauseLiveSimulation() {
+    const session = simulationSession;
+    if (!session?.live) {
+      if (latestSimulationVideo) pauseRenderedPlayback();
+      return;
+    }
+    if (!isCurrentSession(session) || session.pausing) return;
+    session.pausing = true;
+    const reply = await requestSigmaPause(session);
+    pausePlaybackClock();
+    const pause = reply?.pause;
+    if (!pause?.pose || !pause.performance_id || !Number.isFinite(pause.seconds) || !session.memoryFilename) {
+      endLiveSessionInPlace(session);
+      setSimulationStatus(reply?.error ? `Could not pause: ${reply.error}` :
+        'Paused. This motion is not a piano performance from your Maps, so there is nothing to keep.', reply?.error ? 'error' : 'info');
+      return;
+    }
+    const clock = `${Math.floor(pause.at_seconds / 60)}:${String(Math.floor(pause.at_seconds % 60)).padStart(2, '0')}`;
+    setSimulationStatus(`Paused at ${clock}. Keeping her Maps and where she is…`, 'info');
+    endLiveSessionInPlace(session);
+    try {
+      const token = await session.user.getIdToken();
+      const response = await fetch(`${apiBase}/api/blender/live-pause`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          start_memory_filename: session.memoryFilename, performance_id: pause.performance_id,
+          seconds: pause.seconds, at_seconds: pause.at_seconds, pose: pause.pose,
+        }),
+      });
+      const result = await readApiResponse(response, 'Pause');
+      const count = Array.isArray(result?.saved_maps) ? result.saved_maps.length : 0;
+      psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
+      if (isLocal) loadUserFiles(session.user.email);
+      setSimulationStatus(`Paused at ${clock}. Kept ${count} Map${count === 1 ? '' : 's'} she changed and where her hands and arms are. The next Simulate live goes on from here.`, 'info');
+    } catch (error) {
+      setSimulationStatus(`Paused at ${clock}, but it could not be kept: ${error?.message || error}`, 'error');
+    }
+  }
+
   function stopOrPauseSimulation() {
     if (simulationSession || !latestSimulationVideo) stopSimulation();
     else pauseRenderedPlayback();
@@ -481,6 +551,7 @@ function initializeSimulation() {
     if (session?.live) {
       clearTimeout(session.ackTimeout);
       document.getElementById('sigma-iframe')?.contentWindow?.postMessage({ type: 'live-stop', requestId: session.liveId }, window.location.origin);
+      psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
     }
     simulationRunModal.classList.remove('live-preview');
     simulationRunVideo.pause();
@@ -1294,8 +1365,10 @@ function initializeSimulation() {
       });
       const config = await readApiResponse(configResponse, 'Scene configuration');
       if (!isCurrentSession(session)) return;
-      requireSuppliedSceneConfig(config);
+      // No upload is needed: without a saved scene the server's own object presets are used.
       if (configFile) sceneConfigInput.value = '';
+      // Psi shows the Maps as they are stored now, which a pause may have changed.
+      psiFrame.contentWindow?.postMessage({ type: 'psi-refresh-maps' }, window.location.origin);
       const presets = Array.isArray(config.presets) ? config.presets :
         Object.entries(config.presets || {}).map(([id, value]) => ({ id, ...(value || {}) }));
       const preset = presets.find((item) => item.id === config.default) || presets[0];
@@ -1326,6 +1399,7 @@ function initializeSimulation() {
       if (zipFile && !savedMemorySnapshot.filenames.includes(memoryFilename)) throw new Error(`Starting Map ${memoryFilename} is not in the ZIP.`);
       if (!Number.isFinite(durationSeconds) || durationSeconds < 1 || durationSeconds > 30) throw new Error('Duration must be between 1 and 30 seconds.');
       const settings = { memoryFilename, durationSeconds, armatureName: simulationArmatureInput.value.trim() || null };
+      session.memoryFilename = memoryFilename;
       setSimulationStatus('Preparing Sigma scene objects for live motion…', 'info');
       const sceneState = await requestSigmaSceneState();
       if (!isCurrentSession(session)) return;
@@ -1672,6 +1746,7 @@ function initializeSimulation() {
   // An active server render can only be cancelled in this browser; a completed
   // video can be paused and resumed without losing its playback position.
   document.getElementById("stop").addEventListener("click", stopOrPauseSimulation);
+  document.getElementById("pause")?.addEventListener("click", pauseLiveSimulation);
 
   simulationRunVideo.addEventListener('playing', startPlaybackClock);
   for (const event of ['waiting', 'stalled', 'pause', 'ended', 'emptied', 'error']) {
@@ -2247,6 +2322,20 @@ function initializeSimulation() {
     // Any message proves Sigma is listening. Its one-time ready message may
     // have been sent before this script finished loading the Firebase SDK.
     markSigmaReady();
+    if (event.data?.type === 'sigma-map-events') {
+      const session = simulationSession;
+      if (session?.live && event.data.requestId === session.liveId && Array.isArray(event.data.events)) {
+        psiFrame.contentWindow?.postMessage({ type: 'psi-map-events', events: event.data.events,
+          restart: event.data.restart === true }, window.location.origin);
+      }
+      return;
+    }
+    if (event.data?.type === 'sigma-live-paused') {
+      const resolve = pendingLivePauses.get(event.data.requestId);
+      pendingLivePauses.delete(event.data.requestId);
+      resolve?.({ pause: event.data.pause || null, error: event.data.error || null });
+      return;
+    }
     if (event.data?.type === 'sigma-live-status') {
       const session = simulationSession;
       if (!session?.live || !isCurrentSession(session) || event.data.requestId !== session.liveId) return;
